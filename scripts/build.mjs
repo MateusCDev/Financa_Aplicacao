@@ -20,20 +20,22 @@ async function readBuildMetadata(path){
 await mkdir('dist/server',{recursive:true})
 await mkdir('dist/.openai',{recursive:true})
 const clientBuild={bundle:true,write:false,format:'esm',target:'es2022',minify:true}
-const [compiled,widget]=await Promise.all([
-  build({...clientBuild,entryPoints:['src/app.js'],external:['/pluggy-widget.js']}),
-  build({...clientBuild,stdin:{contents:"export { PluggyConnect } from 'pluggy-connect-sdk'",resolveDir:process.cwd()}})
+const [compiled,widget,googleAuth]=await Promise.all([
+  build({...clientBuild,entryPoints:['src/app.js'],external:['/pluggy-widget.js','/google-auth.js']}),
+  build({...clientBuild,stdin:{contents:"export { PluggyConnect } from 'pluggy-connect-sdk'",resolveDir:process.cwd()}}),
+  build({...clientBuild,entryPoints:['src/google-auth.js']})
 ])
 const javascript='application/javascript; charset=utf-8'
 const assets={
   '/app.js':{data:compiled.outputFiles[0].text,type:javascript},
-  '/pluggy-widget.js':{data:widget.outputFiles[0].text,type:javascript}
+  '/pluggy-widget.js':{data:widget.outputFiles[0].text,type:javascript},
+  '/google-auth.js':{data:googleAuth.outputFiles[0].text,type:javascript}
 }
 for(const [route,[file,type]] of Object.entries(staticFiles)){
   const bytes=await readFile('public/'+file)
   assets[route]={type,data:route.endsWith('.png')?bytes.toString('base64'):bytes.toString('utf8'),binary:route.endsWith('.png')}
 }
-const archiveMetadata=['.env.example','.gitignore','README.md','package-lock.json']
+const archiveMetadata=['.env.example','.gitignore','README.md','package-lock.json','firestore.rules']
 const archiveInputs=['package.json']
 for(const dir of ['public','scripts','src']) {
   for(const file of await readdir(dir,{withFileTypes:true})) {

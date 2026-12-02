@@ -113,6 +113,10 @@ dialog::backdrop{background:#10282072}
 .dialog-body .actions{margin-top:5px}
 .dialog-body .divider{border-top:1px solid var(--border);padding-top:12px}
 .form-error{padding:9px 11px;border-radius:8px;background:#fff0ef;color:#843932;font-size:.88rem}
+.family-list>div{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--border)}
+[data-host="google"]:not([data-casa-session="ready"]) :is(.sidebar,.main){display:none}
+.google-access{display:grid;gap:16px;width:min(400px,calc(100% - 32px));margin:16vh auto 0;padding:24px}
+.google-access .actions{justify-content:flex-start}
 .notice{position:fixed;z-index:5;right:22px;bottom:20px;max-width:min(430px,calc(100% - 44px));border-radius:10px;background:#15372c;color:white;box-shadow:0 5px 20px #18352a2f;padding:12px 16px;font-size:.94rem}
 .notice.error{background:#843932}
 input[type=file]{padding:7px;font-weight:400}

@@ -17,7 +17,8 @@ const hint=text=>'<p class="hint">'+escape(text)+'</p>'
 const blank=text=>'<div class="blank">'+escape(text)+'</div>'
 const sitePath=new URL('.',location.href).pathname
 const pagesMode=document.documentElement.dataset.host==='pages'
-const localKey='casa-em-dia-v1'+(pagesMode?':'+sitePath:'')
+const googleMode=document.documentElement.dataset.host==='google'
+let localKey=googleMode?null:'casa-em-dia-v1'+(pagesMode?':'+sitePath:'')
 const monthNow=()=>today().slice(0,7)
 const signedAmount=e=>(e.type==='despesa'?'− ':e.type==='transferencia'?'':'+ ')+format(e.cents)
 const typeLabel={receita:'Receita',despesa:'Despesa',transferencia:'Transferência',estorno:'Estorno'}
@@ -32,6 +33,8 @@ const statusLabel={realizado:'Realizado',previsto:'Previsto'}
 const srcLabel={manual:'Manual',excel:'Excel',banco:'Banco',demo:'Exemplo'}
 const findEntry=id=>visibleData().entries.find(e=>e.id===id)
 const distinct=values=>[...new Set(values)].sort((a,b)=>a.localeCompare(b,'pt-BR'))
+const peopleIn=state=>distinct([household,...state.people,...state.entries.map(e=>e.person)])
+const peopleOptions=()=>peopleIn(data).map(name=>option(name)).join('')
 const hasData=d=>d.entries.length||d.budgets.length||d.people.length||(d.removed??[]).length
 const shiftMonth=(month,offset)=> {
   const d=new Date(month+'-01T12:00:00Z')
@@ -41,8 +44,11 @@ const shiftMonth=(month,offset)=> {
 const strDate=(entry)=>entry.date && (entry.source!=='excel'||!entry.legacyMonth)
   ? entry.date.split('-').reverse().join('/')
   : entry.legacyMonth ? monthLabel(periodOf(entry)) : 'Sem data'
-let saved={}
-try{saved=JSON.parse(localStorage.getItem(localKey)||'{}')??{}}catch{}
+function readLocal(){
+  if(!localKey)return {}
+  try{return JSON.parse(localStorage.getItem(localKey)||'{}')??{}}catch{return {}}
+}
+const saved=readLocal()
 let data=validState(saved.data)?saved.data:empty()
 let demo=typeof saved.demo==='boolean'?saved.demo:!hasData(data)
 let sync=!!saved.sync, dirty=!!saved.dirty, revision=saved.revision??null
@@ -50,6 +56,7 @@ let features={sync:false,bank:false,bankConnect:false,bankCount:0}, statusReady=
 let page='dashboard', period=monthNow(), person='all', accountFilter='', statusFilter='', query='', pageNumber=1, budgetMonth=monthNow()
 let installPrompt, imported, noticeTimer, syncTimer, protectedSnapshot
 let bankWidgetOpening=false
+let googleClient, googleUser, googleReady=false, sessionVersion=0
 
 function sample(){
   const e=(id,offset,day,description,cents,category,type='despesa',person='Casa')=>({id:'sample-'+id,date:shiftMonth(monthNow(),offset)+'-'+String(day).padStart(2,'0'),description,cents,category,type,person,account:'',source:'demo'})
@@ -76,6 +83,7 @@ function toast(message,error=false){
   noticeTimer=setTimeout(()=>statusNote.hidden=true,6500)
 }
 function persist(){
+  if(!localKey)return
   try{
     localStorage.setItem(localKey,JSON.stringify({data,demo,sync,dirty,revision}))
     storageWarned=false
@@ -100,6 +108,12 @@ function clearDemo(){
   toast('Agora você está usando seus próprios dados.')
 }
 async function api(path,options){
+  if(googleMode){
+    if(!googleUser) throw new Error('Entre com sua conta Google.')
+    const headers=new Headers(options?.headers)
+    headers.set('Authorization','Bearer '+await googleUser.getIdToken())
+    options={...options,headers}
+  }
   const response=await fetch(path,{credentials:'same-origin',cache:'no-store',...options})
   const answer=await response.json().catch(()=>({}))
   if(!response.ok){
@@ -121,8 +135,10 @@ function queueSync(){
 async function pullSync(allowLocal=true){
   if(syncPulling || syncPending) return
   syncPulling=true
+  const session=sessionVersion
   try {
     const result=await api('/api/state')
+    if(session!==sessionVersion)return
     if(!validState(result.state)) throw new Error('A cópia sincronizada está inválida.')
     if(result.revision && ((!sync && hasData(data)) || (dirty && revision!==result.revision))) {
       conflict=true
@@ -139,26 +155,87 @@ async function pullSync(allowLocal=true){
     persist()
     render()
     if(dirty) queueSync()
-  } finally {syncPulling=false}
+  } finally {if(session===sessionVersion)syncPulling=false}
 }
 async function pushSync(){
   if(!dirty || !sync || !features.sync || conflict || syncPending || syncPulling || !navigator.onLine) return
   syncPending=true
+  const session=sessionVersion
   const sent=data
   try{
     const result=await api('/api/state',putJson('PUT',{state:sent,revision}))
+    if(session!==sessionVersion)return
     revision=result.revision
     dirty=data!==sent
     persist()
     if(dirty) queueSync()
   }catch(error){
+    if(session!==sessionVersion)return
     if(error.status===409){
       conflict=true
       toast('Outro aparelho tem uma versão mais recente. Abra Dispositivos e backup.',true)
     }else toast('A cópia deste aparelho está salva. A sincronização segue pendente.',true)
-  }finally{syncPending=false;updateSyncLabel()}
+  }finally{if(session===sessionVersion){syncPending=false;updateSyncLabel()}}
+}
+function googleAccess(message,button=''){
+  const gate=$('#google-access')
+  gate.hidden=false
+  gate.querySelector('.hint').textContent=message
+  gate.querySelector('.actions').innerHTML=button
+}
+async function openGoogleSession(user){
+  const session=++sessionVersion
+  googleReady=false
+  delete document.documentElement.dataset.casaSession
+  googleUser=user
+  localKey=null
+  data=empty()
+  sync=dirty=conflict=syncPending=syncPulling=false
+  revision=null
+  clearTimeout(syncTimer)
+  statusNote.hidden=true
+  if(dialog.open)dialog.close()
+  if(!user){
+    googleAccess('Entre com a conta autorizada para acessar seus lançamentos.',action('google-sign-in','Entrar com Google','','primary'))
+    return
+  }
+  googleAccess('Conferindo sua conta e carregando os lançamentos…')
+  try{
+    const status=await api('/api/status')
+    if(session!==sessionVersion)return
+    if(!status.sync)throw new Error('A sincronização está indisponível.')
+    features=status
+    statusReady=true
+    localKey='casa-em-dia-google-v1:'+user.uid
+    const stored=readLocal()
+    data=validState(stored.data)?stored.data:empty()
+    demo=false
+    sync=!!stored.sync
+    dirty=!!stored.dirty
+    revision=stored.revision??null
+    await pullSync()
+    if(session!==sessionVersion)return
+    googleReady=true
+    document.documentElement.dataset.casaSession='ready'
+    $('#google-access').hidden=true
+    goto('dashboard')
+  }catch(error){
+    if(session!==sessionVersion)return
+    googleAccess(error.message,action(error.status===403?'google-switch':'google-retry',error.status===403?'Trocar conta':'Tentar novamente','','primary'))
+  }
+}
+async function loadGoogleLogin(){
+  googleAccess('Carregando o login…')
+  try{
+    const [{googleLogin},response]=await Promise.all([import('/google-auth.js'),fetch('/api/google-config',{cache:'no-store'})])
+    if(!response.ok)throw new Error('Configuração do Google indisponível.')
+    googleClient=googleLogin(await response.json(),openGoogleSession)
+  }catch{
+    googleAccess('O login do Google está indisponível. Confira a conexão e tente novamente.',action('google-load','Tentar novamente','','primary'))
+  }
 }
 async function init(){
+  if(googleMode)return loadGoogleLogin()
   render()
   if(pagesMode)return
   try{
@@ -175,7 +252,7 @@ function filters(extra='',showStatus=false){
   const current=visibleData()
   const periods=distinct([monthNow(),...current.entries.map(periodOf),...current.budgets.map(b=>b.month)]).reverse()
   if(!periods.includes(period)&&period!=='all') periods.push(period)
-  const people=distinct([household,...current.people,...current.entries.map(e=>e.person)])
+  const people=peopleIn(current)
   if(!people.includes(person)) person='all'
   const accounts=distinct(current.entries.map(e=>e.account).filter(Boolean))
   if(!accounts.includes(accountFilter)) accountFilter=''
@@ -305,9 +382,10 @@ function importsPage(){
     '<details><summary>Como vincular contas</summary><p class="hint">Escolha MeuPluggy na janela da Pluggy. Selecione e autorize um banco por vez. Para consultar o cadastro, abra Connected Items no Demo do seu aplicativo no painel da Pluggy.</p><p class="hint"><a href="https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article></div>'
 }
 function render(){
+  if(googleMode&&!googleReady)return
   const names={dashboard:['Visão geral','Acompanhe o orçamento e os gastos da sua família.'],entries:['Lançamentos','Consulte e atualize as movimentações.'],budgets:['Orçamentos','Defina limites mensais de gasto.'],imports:['Importações','Adicione o histórico do Excel ou consulte suas contas bancárias.']}
   const buttons=page==='dashboard'?action('go-imports','Importar','upload')+action('new-entry','Novo lançamento','plus','primary'):
-    page==='entries'?action('new-entry','Novo lançamento','plus','primary'):
+    page==='entries'?action('family','Familiares')+action('new-entry','Novo lançamento','plus','primary'):
       page==='budgets'?action('new-budget','Novo orçamento','plus','primary'):''
   header.innerHTML='<div><h1>'+names[page][0]+'</h1><p>'+names[page][1]+'</p></div><div class="actions">'+buttons+'</div>'
   const body={dashboard:overview,entries:entriesPage,budgets:budgetsPage,imports:importsPage}
@@ -345,11 +423,48 @@ function editEntry(entry){
     '<label class="field">Forma de pagamento<select name="payment">'+option('','Não informada',current.payment??'')+Object.entries(paymentLabels).map(([key,label])=>option(key,label,current.payment)).join('')+'</select></label>'+
     (entry?'':'<label class="field">Frequência<select name="repeat">'+option('unico','Uma vez')+option('parcelado','Parcelar o valor total')+option('mensal','Repetir valor mensalmente')+'</select></label>'+
       '<label class="field" id="repeat-count-field" hidden><span id="repeat-count-label">Número de meses</span><input name="repeat-count" type="number" value="2" min="2" max="'+maxRepeats+'" step="1" disabled></label>')+'</div>'+
-    '<datalist id="people-list">'+distinct([household,...data.people,...data.entries.map(e=>e.person)]).map(v=>option(v)).join('')+'</datalist>'+
+    '<datalist id="people-list">'+peopleOptions()+'</datalist>'+
     '<datalist id="category-list">'+budgetOptions('')+'</datalist>'+
     '<datalist id="account-list">'+accounts.map(v=>option(v)).join('')+'</datalist>'+
     '<input type="hidden" name="id" value="'+escape(current.id||'')+'"><p class="form-error" role="alert" tabindex="-1" hidden></p><div class="actions">'+(entry?'<button type="button" class="btn danger" data-action="delete-entry" data-id="'+escape(entry.id)+'">Excluir</button>':'')+
     '<button type="submit" data-action="save-entry" class="btn primary">Salvar lançamento</button></div></form>')
+}
+function familySettings(){
+  const names=peopleIn(data).filter(name=>name!==household)
+  modal('Familiares','<div class="dialog-body">'+hint('Cadastre quem usa os cartões. Ao lançar uma compra, selecione a pessoa e o cartão usados.')+
+    (names.length?'<div class="family-list">'+names.map(name=>'<div><span>'+escape(name)+'</span>'+smallIcon('edit-person','Editar nome de '+name,'edit',name)+'</div>').join('')+'</div>':'')+
+    '<div class="actions">'+action('edit-person','Adicionar familiar','plus','primary')+'</div></div>')
+}
+function editPerson(previous=''){
+  modal(previous?'Editar nome':'Adicionar familiar','<form id="family-form" class="dialog-body" novalidate>'+
+    '<label class="field">Nome<input name="person" maxlength="80" required value="'+escape(previous)+'"></label>'+
+    '<input type="hidden" name="previous" value="'+escape(previous)+'">'+
+    (previous?hint('O nome será atualizado também nos lançamentos já registrados para essa pessoa.'):'')+
+    '<p class="form-error" role="alert" tabindex="-1" hidden></p><div class="actions">'+action('family','Voltar')+
+    '<button type="submit" data-action="save-person" class="btn primary">Salvar nome</button></div></form>')
+}
+function savePerson(form){
+  const {person:input,previous:original}=form.elements
+  const name=input.value.trim().replace(/\s+/g,' '), previous=original.value
+  if(!name||name.length>80)return formError(form,'Informe um nome de até 80 caracteres.','person')
+  const names=peopleIn(data)
+  if(normalize(name)==='all'||names.some(other=>other!==previous&&normalize(other)===normalize(name)))
+    return formError(form,'Escolha um nome diferente dos já cadastrados.','person')
+  if(previous&&(!names.includes(previous)||previous===household))return formError(form,'Este nome já mudou. Volte para a lista e confira.')
+  const entries=previous?data.entries.map(entry=>{
+    const next={...entry}
+    if(entry.person===previous){
+      next.person=name
+      if(entry.source==='banco')next.overrides={...entry.overrides,person:name}
+    }
+    if(entry.reconciliation?.person===previous)next.reconciliation={...entry.reconciliation,person:name}
+    return next
+  }):data.entries
+  const people=distinct([...data.people.filter(other=>other!==previous),name])
+  if(!commit({...data,entries,people},message=>formError(form,message)))return
+  if(person===previous)person=name
+  render()
+  familySettings()
 }
 function adjustEntryForm(form){
   const kind=form.elements.repeat.value
@@ -384,7 +499,8 @@ function openExcel(isStatement=false){
   imported=null
   const statementFields=isStatement?hint('Use um arquivo por cartão e pessoa, com uma compra por linha e colunas Data, Descrição e Valor.')+
     '<div class="form-grid"><label class="field">Nome do cartão<input id="statement-account" maxlength="180" required></label>'+
-    '<label class="field">Pessoa<input id="statement-person" maxlength="80" value="Casa" required></label></div>'+
+    '<label class="field">Pessoa<input id="statement-person" list="statement-people" maxlength="80" value="Casa" required></label></div>'+
+    '<datalist id="statement-people">'+peopleOptions()+'</datalist>'+
     '<label class="field">Sinal das compras na coluna Valor<select id="statement-sign">'+option('positive','Compras com valores positivos')+option('negative','Compras com valores negativos')+'</select></label>':''
   modal(isStatement?'Importar extrato de cartão':'Importar ou melhorar Excel','<div class="dialog-body">'+statementFields+'<label class="field">Arquivo do Excel ou CSV<input id="excel-file" type="file" accept=".xlsx,.csv" required></label>'+
     '<div id="import-preview" class="dialog-body">'+hint('Selecione a planilha para ver os lançamentos disponíveis.')+'</div></div>')
@@ -481,16 +597,17 @@ function settings(){
   }
   const available=features.sync
   const buttons=conflict?action('use-cloud','Usar versão sincronizada','','primary'):
-    available?sync?action('sync-now','Sincronizar agora','cloud')+action('disable-sync','Desativar neste dispositivo'):
+    available?sync?action('sync-now','Sincronizar agora','cloud')+(googleMode?'':action('disable-sync','Desativar neste dispositivo')):
       action('enable-sync','Ativar sincronização','cloud','primary'):''
   modal('Dispositivos e backup','<div class="dialog-body"><h3>Sincronização</h3>'+
     hint(conflict?'Existe uma versão diferente na nuvem. Baixe um backup local antes de escolher a versão sincronizada.':
-      sync?'Ativa nesta conta. Abra o mesmo endereço no outro aparelho e ative a sincronização para acessar a cópia.':
+      sync?(googleMode?'Abra o mesmo endereço e entre com sua conta Google no outro aparelho.':'Ativa nesta conta. Abra o mesmo endereço no outro aparelho e ative a sincronização para acessar a cópia.'):
         'Ative para guardar seus lançamentos na sua conta e acessar os mesmos dados no celular e no PC.')+
     (buttons?'<div class="actions">'+buttons+'</div>':hint('Sincronização indisponível nesta sessão.'))+
     '<h3 class="divider">Backup de dados</h3>'+hint('Guarde seus dados em um arquivo para restaurar em outro aparelho.')+
     backupSection+
-    '<div class="actions divider">'+action('install','Instalar aplicativo','download')+'<a class="btn" href="/casa-em-dia-codigo.zip" download>'+icon('download')+'Baixar código-fonte</a></div></div>')
+    '<div class="actions divider">'+action('install','Instalar aplicativo','download')+(googleMode?action('google-sign-out','Sair da conta'):
+    '<a class="btn" href="/casa-em-dia-codigo.zip" download>'+icon('download')+'Baixar código-fonte</a>')+'</div></div>')
 }
 function install(){
   if(installPrompt){installPrompt.prompt();installPrompt=null;return}
@@ -681,6 +798,22 @@ async function openBankWidget(form,submitter){
 async function onClick(event){
   const button=event.target.closest('button')
   if(!button)return
+  if(googleMode&&!googleReady){
+    if(button.dataset.action==='google-load')return loadGoogleLogin()
+    if(button.dataset.action==='google-retry')return openGoogleSession(googleUser)
+    if(!['google-sign-in','google-switch'].includes(button.dataset.action))return
+    button.disabled=true
+    try{
+      if(button.dataset.action==='google-switch')await googleClient.signOut()
+      else await googleClient.signIn()
+    }catch(error){
+      const message=error.code==='auth/unauthorized-domain'
+        ?'Autorize o domínio deste endereço nas configurações do Firebase Authentication.'
+        :'O Google não concluiu a entrada. Abra o endereço publicado em uma aba normal e permita a janela de login.'
+      googleAccess(message,action('google-sign-in','Entrar com Google','','primary'))
+    }finally{button.disabled=false}
+    return
+  }
   if(button.dataset.page){goto(button.dataset.page);return}
   const {action:name,id}=button.dataset
   switch(name){
@@ -688,6 +821,9 @@ async function onClick(event){
     case 'see-entries':goto('entries');break
     case 'new-entry':editEntry();break
     case 'save-entry':event.preventDefault();processEntry(button.form);break
+    case 'family':familySettings();break
+    case 'edit-person':editPerson(id);break
+    case 'save-person':event.preventDefault();savePerson(button.form);break
     case 'new-budget':editBudget();break
     case 'edit-entry':if(demo){toast('Use seus dados para editar lançamentos.');break}editEntry(findEntry(id));break
     case 'edit-budget':if(demo){toast('Use seus dados para editar orçamentos.');break}editBudget(id);break
@@ -697,6 +833,18 @@ async function onClick(event){
     case 'close':dialog.close();break
     case 'install':install();break
     case 'settings':settings();break
+    case 'google-sign-out':{
+      button.disabled=true
+      try{
+        await pushSync()
+        if(dirty||syncPending)throw new Error('Há alterações pendentes. Sincronize ou faça um backup antes de sair.')
+        const key=localKey
+        await googleClient.signOut()
+        try{localStorage.removeItem(key)}catch{}
+      }catch(error){toast(error.message,true)}
+      finally{button.disabled=false}
+      break
+    }
     case 'excel':openExcel();break
     case 'card-statement':openExcel(true);break
     case 'reconcile':openReconciliation();break
@@ -798,6 +946,7 @@ document.addEventListener('submit',async event=>{
   event.preventDefault()
   const form=event.target
   if(form.id==='entry-form')processEntry(form)
+  if(form.id==='family-form')savePerson(form)
   if(form.id==='protect-backup-form'||form.id==='open-backup-form')await submitBackup(form)
   if(form.id==='budget-form')processBudget(form)
   if(form.id==='bank-connect-form')await openBankWidget(form,event.submitter)

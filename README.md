@@ -49,9 +49,19 @@ Ao importar compras detalhadas de outra fonte, o app guarda uma única cópia qu
 
 ### Prévia no Google AI Studio
 
-No Google AI Studio, importe o repositório do GitHub e use `npm run dev` para iniciar a prévia. `npm start` também inicia a prévia. Ambos escutam em `0.0.0.0` na porta definida em `PORT`, com `3000` como padrão. A prévia aceita lançamentos manuais, importação e backups no navegador.
+No Google AI Studio, importe o repositório do GitHub e use `npm run dev` para iniciar a prévia. O servidor escuta em `0.0.0.0` e usa `PORT`, com `3000` como padrão. A prévia aceita lançamentos manuais, importação e backups no navegador.
 
-Para uma hospedagem com sincronização e Pluggy, adapte o login e o armazenamento do servidor à plataforma escolhida e configure os segredos na hospedagem. O backup dos lançamentos inclui as categorias e os orçamentos. Em outro servidor, autorize as conexões bancárias novamente.
+### Publicar uma versão privada no Google AI Studio
+
+1. No projeto do AI Studio, puxe a branch `master` pela integração com GitHub. Ative Firebase Authentication com o provedor **Google** e crie o banco Cloud Firestore `(default)` em um projeto dedicado ao Casa em Dia. Se o AI Studio oferecer o cartão **Enable Firebase**, confira o projeto e a região antes de confirmar.
+2. No Firebase Console, registre um app web em **Configurações do projeto → Seus apps** e copie `projectId`, `apiKey` e, opcionalmente, `appId`. Em **Firestore Database → Regras**, publique o conteúdo de `firestore.rules` no banco dedicado. O backend acessa o banco pela identidade de serviço. A regra bloqueia acessos diretos de clientes ao banco.
+3. Em **Settings → Secrets** no Google AI Studio, configure `CASA_GOOGLE_PROJECT_ID`, `CASA_GOOGLE_API_KEY`, `CASA_GOOGLE_OWNER_EMAIL` e, se desejar, `CASA_GOOGLE_APP_ID`. Use o e-mail principal da sua conta Google em `CASA_GOOGLE_OWNER_EMAIL`. Ative `CASA_GOOGLE_DEPLOYMENT=true`. O comando `npm start` exige essa configuração de produção. A conta de serviço do Cloud Run precisa de `roles/datastore.user` no projeto Firebase. Use a identidade de serviço do Cloud Run para acessar o Firestore.
+4. Publique pelo AI Studio. Abra a URL do app em uma aba normal e inclua seu domínio em **Firebase Authentication → Settings → Authorized domains**. No provedor Google, confira o e-mail de suporte. Teste a entrada com a conta autorizada e com outra conta. Crie um lançamento fictício e verifique se aparece em outro aparelho após a sincronização.
+5. Em **Dispositivos e backup → Restaurar backup**, importe seu arquivo protegido na URL publicada. Digite a senha original no app. As conexões bancárias podem ser configuradas depois nos segredos do servidor e autorizadas no ambiente publicado.
+
+O endereço publicado pode ser aberto em qualquer navegador. O acesso aos lançamentos e às APIs exige a conta Google autorizada. Os familiares são nomes usados no controle das compras. Em **Lançamentos → Familiares**, adicione ou edite esses nomes e use os campos **Pessoa** e **Conta ou cartão** nas compras.
+
+Guias oficiais do [Firebase para AI Studio](https://firebase.google.com/docs/ai-assistance/ai-studio-integration) e da [publicação pelo AI Studio](https://aistudio.google.com/docs/aistudio-deploying).
 
 ## Ativar o Open Finance
 

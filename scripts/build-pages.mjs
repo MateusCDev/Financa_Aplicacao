@@ -20,7 +20,7 @@ for(const key of ['id','start_url','scope']) manifest[key]='./'
 for(const icon of manifest.icons) icon.src='.'+icon.src
 await writeFile(output+'/app.webmanifest',JSON.stringify(manifest,null,2)+'\n')
 
-await build({entryPoints:['src/app.js'],outfile:output+'/app.js',bundle:true,format:'esm',target:'es2022',minify:true,external:['/pluggy-widget.js']})
+await build({entryPoints:['src/app.js'],outfile:output+'/app.js',bundle:true,format:'esm',target:'es2022',minify:true,external:['/pluggy-widget.js','/google-auth.js']})
 const worker=await readFile('public/sw.js','utf8')
 const checksum=createHash('sha256').update(worker)
 for(const file of [...files,'index.html','app.webmanifest','app.js']){

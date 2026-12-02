@@ -2,16 +2,22 @@
   "name": "casa-em-dia",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:local": "node scripts/dev.mjs --host 127.0.0.1 --port 4173",
-    "start": "node scripts/dev.mjs",
+    "start": "node scripts/dev.mjs --production",
     "build:pages": "node scripts/build-pages.mjs"
   },
   "dependencies": {
+    "@firebase/app": "0.16.7",
+    "@firebase/auth": "1.13.11",
     "esbuild": "0.25.12",
-    "fflate": "0.8.2",
+    "fflate": "0.8.3",
+    "firebase-admin": "14.5.1",
     "pluggy-connect-sdk": "2.16.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
