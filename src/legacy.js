@@ -17,7 +17,15 @@ function excelDate(value, date1904) {
   const iso=d && d[3]+'-'+d[2].padStart(2,'0')+'-'+d[1].padStart(2,'0')
   return dateOK(iso||'') ? iso : ''
 }
-export function inspectWorkbook(buffer) {
+function decodeCsv(buffer) {
+  if(buffer[0]===0xff&&buffer[1]===0xfe) return new TextDecoder('utf-16le').decode(buffer)
+  if(buffer[0]===0xfe&&buffer[1]===0xff) return new TextDecoder('utf-16be').decode(buffer)
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(buffer)}
+  catch{return new TextDecoder('windows-1252').decode(buffer)}
+}
+
+export function inspectWorkbook(buffer,{csv=false}={}) {
+  if(csv) return {legacy:false,book:read(decodeCsv(buffer),{type:'string',raw:true})}
   const book=read(buffer,{type:'array',cellFormula:true,sheets:undefined})
   const cards=book.SheetNames.find(n=>normalize(n)==='cartoes')
   const cash=book.SheetNames.find(n=>normalize(n)==='dinheiro_debito_gastos')
@@ -67,8 +75,9 @@ export function inspectWorkbook(buffer) {
   return {legacy:true,book,cards,cash,project,people,monthly,cashItems,cashPeople,cashLast,planRows}
 }
 const legacyID=(...parts)=>'excel:'+parts.join(':')
-export function importEntries(parsed, year) {
+export function importEntries(parsed, year, statement) {
   if(parsed.legacy) {
+    if(statement) throw new Error('Use Selecionar arquivo em Planilha Excel para importar os totais mensais. Um extrato deve listar uma compra por linha.')
     const entries=[]
     for(const [i,month] of parsed.monthly.entries()) for(const item of month.items) {
       const mm=String(i+1).padStart(2,'0')
@@ -93,9 +102,9 @@ export function importEntries(parsed, year) {
   const rows=utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:false})
   const headers=(rows.shift() || []).map(normalize)
   const cols=Object.fromEntries([
-    ['date',['data','date']],['description',['descricao','item','historico','description']],
-    ['cents',['valor','amount']],['type',['tipo','type']],['person',['pessoa','responsavel','person']],
-    ['category',['categoria','category']],['account',['conta','banco','account']]
+    ['date',['data','data da compra','date']],['description',['descricao','estabelecimento','item','historico','description']],
+    ['cents',['valor','valor (r$)','amount']],['type',['tipo','type']],['person',['pessoa','responsavel','person']],
+    ['category',['categoria','category']],['account',['conta','cartao','banco','account']]
   ].map(([key, labels])=>[key,headers.findIndex(h=>labels.includes(h))]))
   if(['date','description','cents'].some(key=>cols[key]<0)) throw new Error('Use colunas Data, Descrição e Valor ou importe a planilha Controle_De_Gastos.')
   const occurrences=new Map()
@@ -109,10 +118,18 @@ export function importEntries(parsed, year) {
     if(formatted.includes(',')) formatted=formatted.replace(/\./g,'').replace(',','.')
     const value=typeof raw==='number'?raw:Number(formatted)
     const typeText=normalize(row[cols.type])
-    const type={receita:'receita',credito:'receita',despesa:'despesa',debito:'despesa',transferencia:'transferencia',estorno:'estorno'}[typeText] || (value<0?'despesa':'receita')
-    const person=clean(row[cols.person])||household
-    const category=clean(row[cols.category])||'Outros'
-    const account=clean(row[cols.account])
+    const explicitType={receita:'receita',credito:'receita',despesa:'despesa',debito:'despesa',transferencia:'transferencia',estorno:'estorno'}[typeText]
+    let type=explicitType
+    if(!type&&statement){
+      const label=normalize(description)
+      if(/^(pagamento (d[aeo] )?(fatura|cartao)|pagamento recebido)\b/.test(label)) type='transferencia'
+      else if(/^estorno\b/.test(label)||(value<0)!==statement.negativePurchases) type='estorno'
+      else type='despesa'
+    }
+    type||=value<0?'despesa':'receita'
+    const person=statement?.person||clean(row[cols.person])||household
+    const category=clean(row[cols.category])||(type==='transferencia' && statement?'Transferências':statement?'Cartão':'Outros')
+    const account=statement?.account||clean(row[cols.account])
     const signature=[date,description,value,type,person,category,account].join('|')
     const key=[2166136261,333555777].map(seed=>{
       for(const char of signature) seed=Math.imul(seed^char.charCodeAt(0),16777619)
@@ -120,7 +137,8 @@ export function importEntries(parsed, year) {
     }).join('-')
     const occurrence=(occurrences.get(key)||0)+1
     occurrences.set(key,occurrence)
-    const entry={id:legacyID('lista',key,occurrence),date,description,cents:cents(value),type,person,category,account,source:'excel'}
+    const id=statement?'extrato:'+key+':'+occurrence:legacyID('lista',key,occurrence)
+    const entry={id,date,description,cents:cents(value),type,person,category,account,source:'excel',...(statement?{payment:'cartao'}:{})}
     if(date && entryOK(entry)) entries.push(entry)
     else skipped++
   }

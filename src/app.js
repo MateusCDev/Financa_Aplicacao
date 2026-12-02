@@ -1,4 +1,5 @@
-import {categories,household,empty,validState,money,normalize,today,monthLabel,periodOf,parseAmount,mergeEntries,totals,paymentLabels,repeatLabels,maxRepeats,isPlanned,scheduleEntries} from './model.js'
+import {categories,household,empty,validState,money,normalize,today,dateOK,monthLabel,periodOf,parseAmount,mergeEntries,totals,paymentLabels,repeatLabels,maxRepeats,isPlanned,isCardSummary,scheduleEntries} from './model.js'
+import {isCardDetail,mergeImportedEntries,compareStatement,overlapsReconciliation} from './reconcile.js'
 import {inspectWorkbook,importEntries} from './legacy.js'
 import {decorateWorkbook} from './workbook.js'
 import {isProtectedBackup,maxBackupBytes,openBackup,protectBackup} from './backup.js'
@@ -75,13 +76,16 @@ function toast(message,error=false){
   noticeTimer=setTimeout(()=>statusNote.hidden=true,6500)
 }
 function persist(){
-  try{localStorage.setItem(localKey,JSON.stringify({data,demo,sync,dirty,revision}))}
+  try{
+    localStorage.setItem(localKey,JSON.stringify({data,demo,sync,dirty,revision}))
+    storageWarned=false
+  }
   catch{
     if(!storageWarned){storageWarned=true;toast('O navegador não conseguiu salvar nesta sessão. Faça um backup para guardar os dados.',true)}
   }
 }
-function commit(next){
-  if(!validState(next)){toast('O conjunto de dados ultrapassa o limite do aplicativo ou contém um campo inválido.',true);return false}
+function commit(next,reportError=message=>toast(message,true)){
+  if(!validState(next)){reportError('O conjunto de dados ultrapassa o limite do aplicativo ou contém um campo inválido.');return false}
   data=next
   demo=false
   if(sync){dirty=true;queueSync()}
@@ -226,7 +230,8 @@ function categoryBreakdown(current){
 function entriesTable(entries,edit=false){
   if(!entries.length) return blank('Nenhum lançamento encontrado para estes filtros.')
   return '<div class="table-wrap"><table><thead><tr><th>Lançamento</th><th>Data</th><th class="desktop-cell">Pessoa</th><th class="desktop-cell">Categoria</th><th class="amount">Valor</th>'+
-    (edit?'<th aria-label="Editar"></th>':'')+'</tr></thead><tbody>'+entries.map(e=>'<tr><td><strong>'+escape(e.description)+'</strong><small>'+escape([typeLabel[e.type],srcLabel[e.source],e.account,paymentLabels[e.payment],e.schedule?repeatLabels[e.schedule.kind]+' '+e.schedule.index+'/'+e.schedule.count:''].filter(Boolean).join(' · '))+'</small>'+
+    (edit?'<th aria-label="Editar"></th>':'')+'</tr></thead><tbody>'+entries.map(e=>'<tr><td><strong>'+escape(e.description)+'</strong><small>'+escape([typeLabel[e.type],e.id.startsWith('extrato:')?'Extrato':srcLabel[e.source],e.account,paymentLabels[e.payment],e.schedule?repeatLabels[e.schedule.kind]+' '+e.schedule.index+'/'+e.schedule.count:''].filter(Boolean).join(' · '))+'</small>'+
+    (e.reconciliation?'<span class="tag">Resumo conciliado · fora dos totais</span>':e.matchedIds?.length?'<span class="tag">Compra pareada</span>':'')+
     (isPlanned(e)?'<span class="tag planned-tag">Previsto</span>':'')+'</td><td>'+escape(strDate(e))+'</td><td class="desktop-cell">'+escape(e.person)+'</td><td class="desktop-cell">'+escape(e.category)+'</td><td class="amount '+(e.type==='despesa'?'negative':e.type==='transferencia'?'':'positive')+'">'+signedAmount(e)+'</td>'+
     (edit?'<td><div class="row-actions">'+smallIcon('edit-entry','Editar lançamento','edit',e.id)+'</div></td>':'')+'</tr>').join('')+'</tbody></table></div>'
 }
@@ -286,8 +291,11 @@ function importsPage(){
     '<p>Traga os gastos da sua planilha ou baixe uma cópia com o painel profissional.</p><div class="actions">'+action('excel','Selecionar arquivo','upload','primary')+'</div>'+
     hint('Formatos .xlsx e .csv. A leitura da planilha é feita neste dispositivo.')+
     '<details><summary>Colunas compatíveis</summary><p class="hint">A planilha Controle_De_Gastos é reconhecida automaticamente. Para outras planilhas, use Data, Descrição e Valor. Tipo, Pessoa, Categoria e Conta são opcionais. Sem Tipo, deixe os valores das despesas negativos.</p></details></article>'
-  if(pagesMode)return excelPanel
-  return '<div class="feature-grid">'+excelPanel+
+  const cardPanel='<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('wallet')+'</span><h2>Extrato de cartão</h2></div>'+
+    '<p>Importe compras do cartão e compare o extrato com os totais mensais da planilha.</p><div class="actions">'+
+    action('card-statement','Importar extrato','upload','primary')+action('reconcile','Conciliar fatura')+'</div></article>'
+  if(pagesMode)return '<div class="feature-grid">'+excelPanel+cardPanel+'</div>'
+  return '<div class="feature-grid">'+excelPanel+cardPanel+
     '<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('bank')+'</span><h2>Open Finance</h2>'+(count?'<span class="tag">'+connections+'</span>':'')+'</div>'+
     '<p>Vincule contas para importar seus lançamentos de bancos e cartões.</p>'+
     bankNoticeText(features.bankNotice)+
@@ -324,7 +332,7 @@ function modal(title,markup){
 function editEntry(entry){
   const current=entry||{}
   const accounts=distinct(data.entries.map(e=>e.account).filter(Boolean))
-  modal(entry?'Editar lançamento':'Novo lançamento','<form id="entry-form" class="dialog-body">'+
+  modal(entry?'Editar lançamento':'Novo lançamento','<form id="entry-form" class="dialog-body" novalidate>'+
     (entry?'':'<label class="field">Preencher como<select name="preset">'+option('','Lançamento avulso')+Object.entries(presets).map(([key,preset])=>option(key,preset.label)).join('')+'</select></label>')+
     '<div class="form-grid"><label class="field full">Descrição<input name="description" required maxlength="250" value="'+escape(current.description)+'"></label>'+
     '<label class="field">Tipo<select name="type">'+Object.entries(typeLabel).map(([key,label])=>option(key,label,current.type||'despesa')).join('')+'</select></label>'+
@@ -332,7 +340,7 @@ function editEntry(entry){
     '<label class="field">Data<input name="date" type="date" value="'+escape(entry?current.date:today())+'"'+(entry?'':' required')+'></label>'+
     '<label class="field">Status<select name="status">'+Object.entries(statusLabel).map(([key,label])=>option(key,label,current.status??'realizado')).join('')+'</select></label>'+
     '<label class="field">Pessoa<input name="person" required maxlength="80" list="people-list" value="'+escape(current.person||household)+'"></label>'+
-    '<label class="field">Categoria<input name="category" required maxlength="80" list="category-list" value="'+escape(current.category||'')+'" placeholder="Ex. Alimentação"></label>'+
+    '<label class="field">Categoria<input name="category" required maxlength="80" list="category-list" value="'+escape(current.category||'Outros')+'"></label>'+
     '<label class="field">Conta ou cartão<input name="account" maxlength="180" list="account-list" value="'+escape(current.account||'')+'"></label>'+
     '<label class="field">Forma de pagamento<select name="payment">'+option('','Não informada',current.payment??'')+Object.entries(paymentLabels).map(([key,label])=>option(key,label,current.payment)).join('')+'</select></label>'+
     (entry?'':'<label class="field">Frequência<select name="repeat">'+option('unico','Uma vez')+option('parcelado','Parcelar o valor total')+option('mensal','Repetir valor mensalmente')+'</select></label>'+
@@ -340,8 +348,8 @@ function editEntry(entry){
     '<datalist id="people-list">'+distinct([household,...data.people,...data.entries.map(e=>e.person)]).map(v=>option(v)).join('')+'</datalist>'+
     '<datalist id="category-list">'+budgetOptions('')+'</datalist>'+
     '<datalist id="account-list">'+accounts.map(v=>option(v)).join('')+'</datalist>'+
-    '<input type="hidden" name="id" value="'+escape(current.id||'')+'"><div class="actions">'+(entry?'<button type="button" class="btn danger" data-action="delete-entry" data-id="'+escape(entry.id)+'">Excluir</button>':'')+
-    '<button type="submit" class="btn primary">Salvar lançamento</button></div></form>')
+    '<input type="hidden" name="id" value="'+escape(current.id||'')+'"><p class="form-error" role="alert" tabindex="-1" hidden></p><div class="actions">'+(entry?'<button type="button" class="btn danger" data-action="delete-entry" data-id="'+escape(entry.id)+'">Excluir</button>':'')+
+    '<button type="submit" data-action="save-entry" class="btn primary">Salvar lançamento</button></div></form>')
 }
 function adjustEntryForm(form){
   const kind=form.elements.repeat.value
@@ -372,10 +380,18 @@ function editBudget(category=''){
     '<input type="hidden" name="existing" value="'+escape(b?b.category:'')+'"><div class="actions">'+(b?'<button type="button" class="btn danger" data-action="delete-budget" data-id="'+escape(b.category)+'">Remover limite</button>':'')+
     '<button type="submit" class="btn primary">Salvar orçamento</button></div></form>')
 }
-function openExcel(){
+function openExcel(isStatement=false){
   imported=null
-  modal('Importar ou melhorar Excel','<div class="dialog-body"><label class="field">Arquivo do Excel ou CSV<input id="excel-file" type="file" accept=".xlsx,.csv" required></label>'+
+  const statementFields=isStatement?hint('Use um arquivo por cartão e pessoa, com uma compra por linha e colunas Data, Descrição e Valor.')+
+    '<div class="form-grid"><label class="field">Nome do cartão<input id="statement-account" maxlength="180" required></label>'+
+    '<label class="field">Pessoa<input id="statement-person" maxlength="80" value="Casa" required></label></div>'+
+    '<label class="field">Sinal das compras na coluna Valor<select id="statement-sign">'+option('positive','Compras com valores positivos')+option('negative','Compras com valores negativos')+'</select></label>':''
+  modal(isStatement?'Importar extrato de cartão':'Importar ou melhorar Excel','<div class="dialog-body">'+statementFields+'<label class="field">Arquivo do Excel ou CSV<input id="excel-file" type="file" accept=".xlsx,.csv" required></label>'+
     '<div id="import-preview" class="dialog-body">'+hint('Selecione a planilha para ver os lançamentos disponíveis.')+'</div></div>')
+}
+function statementOptions(){
+  const account=$('#statement-account')
+  if(account) return {account:account.value.trim(),person:$('#statement-person').value.trim(),negativePurchases:$('#statement-sign').value==='negative'}
 }
 function excelPreview(){
   if(!imported) return
@@ -386,6 +402,66 @@ function excelPreview(){
     (parsed.legacy?'<label class="field">Ano dos cartões (opcional)<input id="excel-year" type="number" min="2000" max="2100" step="1" placeholder="Manter sem ano"></label>':'')+
     '<div class="actions">'+(parsed.legacy?action('download-workbook','Baixar Excel profissional','download'):'')+
     (result.entries.length?action('confirm-excel','Importar lançamentos','plus','primary'):'')+'</div>'
+}
+function openReconciliation(){
+  const summaries=data.entries.filter(isCardSummary).sort(byLatest)
+  const sources=[...data.entries.filter(isCardDetail),...summaries.map(e=>e.reconciliation).filter(Boolean)]
+  const statements=distinct(sources.map(e=>JSON.stringify([e.account,e.person])))
+  if(!summaries.length||!statements.length){
+    modal('Conciliar fatura','<div class="dialog-body">'+hint('Importe os totais da aba Cartões da sua planilha e as compras do mesmo cartão por arquivo ou Open Finance.')+'</div>')
+    return
+  }
+  modal('Conciliar fatura','<form id="reconcile-form" class="dialog-body">'+
+    '<label class="field">Resumo da planilha<select name="summary">'+summaries.map(e=>option(e.id,[strDate(e),e.account,e.person].join(' · '))).join('')+'</select></label>'+
+    '<label class="field">Cartão e pessoa no extrato<select name="statement" required>'+option('','Selecione o cartão e a pessoa')+
+    statements.map(key=>option(key,JSON.parse(key).join(' · '))).join('')+'</select></label>'+
+    '<div class="form-grid"><label class="field">Início do ciclo<input type="date" name="from" required></label>'+
+    '<label class="field">Fim do ciclo<input type="date" name="to" required></label></div>'+
+    '<div aria-live="polite" id="reconcile-result"></div><div class="actions">'+action('undo-reconciliation','Desfazer conciliação')+
+    '<button type="submit" data-action="apply-reconciliation" class="btn primary" disabled>Contar apenas as compras</button></div></form>')
+  updateReconciliation($('#reconcile-form'),true)
+}
+function reconciliationChoice(form){
+  const {summary,statement,from,to}=form.elements
+  const entry=data.entries.find(e=>e.id===summary.value&&isCardSummary(e))
+  if(!statement.value || !dateOK(from.value) || !dateOK(to.value) || from.value>to.value) return {entry}
+  const [account,person]=JSON.parse(statement.value)
+  const range={account,person,from:from.value,to:to.value}
+  return {entry,range,...compareStatement(data.entries,range),overlap:overlapsReconciliation(data.entries,entry?.id,range)}
+}
+function updateReconciliation(form,reset){
+  const {summary,statement,from,to}=form.elements
+  if(reset){
+    const entry=data.entries.find(e=>e.id===summary.value)
+    const previous=entry?.reconciliation, month=entry?.date.slice(0,7)
+    const lastDay=month?new Date(month+'-01T12:00:00Z'):null
+    if(lastDay)lastDay.setUTCMonth(lastDay.getUTCMonth()+1,0)
+    from.value=previous?.from??(month?month+'-01':'')
+    to.value=previous?.to??(lastDay?lastDay.toISOString().slice(0,10):'')
+    statement.value=previous?JSON.stringify([previous.account,previous.person]):''
+    if(!statement.value) statement.value=''
+  }
+  const {entry,range,count,cents,overlap}=reconciliationChoice(form)
+  if(!entry) return
+  const summaryCents=entry.type==='estorno'?-entry.cents:entry.cents
+  const ready=range&&count>0&&cents===summaryCents&&!overlap
+  let note='Selecione o cartão e informe as datas do ciclo da fatura.'
+  if(range&&count===0)note='Nenhuma compra ou estorno encontrado para esse cartão, pessoa e período.'
+  else if(overlap)note='Este extrato já cobre outro resumo em parte do período selecionado.'
+  else if(ready)note='Os totais batem. Confirme para manter o resumo no histórico e somar apenas o extrato.'
+  else if(range)note='Diferença de '+format(cents-summaryCents)+' (extrato menos planilha). Confira as datas e os valores.'
+  $('#reconcile-result').innerHTML=hint('Planilha '+format(summaryCents)+(range?' · Extrato '+format(cents)+' · '+count+' movimentação(ões)':''))+
+    hint(note)+(entry.reconciliation?hint('Resumo conciliado. O extrato entra no saldo com a pessoa e o cartão escolhidos na importação.'):'')
+  form.querySelector('[type="submit"]').disabled=!ready
+  form.querySelector('[data-action="undo-reconciliation"]').hidden=!entry.reconciliation
+}
+function applyReconciliation(form){
+  const {entry,range,count,cents,overlap}=reconciliationChoice(form)
+  if(!entry||!range||count===0||overlap||cents!==(entry.type==='estorno'?-entry.cents:entry.cents))return updateReconciliation(form,false)
+  const entries=data.entries.map(e=>e.id===entry.id?{...e,reconciliation:range}:e)
+  if(commit({...data,entries})){
+    dialog.close();render();toast('Fatura conciliada. Apenas o extrato entra nos totais.')
+  }
 }
 function saveFile(contents,name,mime){
   const href=URL.createObjectURL(new Blob([contents],{type:mime}))
@@ -471,32 +547,57 @@ async function submitBackup(form){
   }catch(error){if(form.isConnected)toast(error.message,true)}
   finally{if(form.isConnected)button.disabled=false}
 }
+function formError(form,message,field){
+  const error=form.querySelector('.form-error')
+  error.textContent=message
+  error.hidden=false
+  const target=field?form.elements[field]:error
+  target.focus()
+}
+function newEntryId(){
+  const bytes=crypto.getRandomValues(new Uint8Array(16))
+  return 'manual:'+Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('')
+}
 function processEntry(form){
   const f=new FormData(form)
   const id=f.get('id'), existing=id&&data.entries.find(e=>e.id===id)
   const fields={description:f.get('description').trim(),cents:parseAmount(f.get('amount')),date:f.get('date'),
     category:f.get('category').trim(),type:f.get('type'),person:f.get('person').trim(),account:f.get('account').trim(),
     payment:f.get('payment'),status:f.get('status')}
-  if(!fields.cents||!fields.description||!fields.category||!fields.person){toast('Preencha os campos e informe um valor maior que zero.',true);return}
-  const e={...existing,...fields,id:existing?existing.id:crypto.randomUUID(),source:existing?.source||'manual'}
-  if(existing?.source==='banco'){
-    const defaults={payment:'',status:'realizado'}
-    e.overrides=Object.fromEntries(Object.entries(fields).filter(([key,value])=>
-      (existing[key]??defaults[key])!==value||Object.hasOwn(existing.overrides??{},key)))
+  if(id&&!existing) return formError(form,'Este lançamento foi removido. Feche a janela e verifique a lista.')
+  if(!fields.description) return formError(form,'Informe a descrição do lançamento.','description')
+  if(!fields.cents) return formError(form,'Informe um valor válido maior que zero, como 25,00.','amount')
+  if((!existing||fields.date||existing.date)&&!dateOK(fields.date)) return formError(form,'Informe uma data válida.','date')
+  if(!fields.person) return formError(form,'Informe a pessoa responsável.','person')
+  if(!fields.category) return formError(form,'Informe uma categoria.','category')
+  const invalidControl=[...form.elements].find(control=>control.willValidate&&!control.validity.valid)
+  if(invalidControl) return formError(form,invalidControl.validationMessage,invalidControl.name)
+  let e, pending
+  try{
+    e={...existing,...fields,id:existing?existing.id:newEntryId(),source:existing?.source||'manual'}
+    if(existing?.source==='banco'){
+      const defaults={payment:'',status:'realizado'}
+      e.overrides=Object.fromEntries(Object.entries(fields).filter(([key,value])=>
+        (existing[key]??defaults[key])!==value||Object.hasOwn(existing.overrides??{},key)))
+    }
+    if(e.date && e.date!==existing?.date) delete e.legacyMonth
+    if(e.reconciliation && (e.cents!==existing.cents || e.type!==existing.type || e.date!==existing.date)) delete e.reconciliation
+    pending=scheduleEntries(e,f.get('repeat')??'unico',Number(f.get('repeat-count')),today(),newEntryId)
+  }catch(error){
+    return formError(form,error.message||'Não foi possível salvar o lançamento.')
   }
-  if(e.date && e.date!==existing?.date) delete e.legacyMonth
-  let pending
-  try{pending=scheduleEntries(e,f.get('repeat')??'unico',Number(f.get('repeat-count')),today(),()=>crypto.randomUUID())}
-  catch(error){toast(error.message,true);return}
   const entries=existing?data.entries.map(item=>item.id===e.id?e:item):[...data.entries,...pending]
-  if(!commit({...data,entries})) return
+  if(!commit({...data,entries},message=>formError(form,message))) return
   person='all'
   accountFilter=''
   statusFilter=''
   period=periodOf(e)
+  query=''
+  pageNumber=1
   dialog.close()
   render()
-  toast(pending.length>1?pending.length+' lançamentos salvos.':'Lançamento salvo.')
+  if(storageWarned)toast('Lançamento adicionado nesta sessão. Faça um backup para guardar os dados.',true)
+  else toast(pending.length>1?pending.length+' lançamentos salvos.':'Lançamento salvo.')
 }
 function processBudget(form){
   const f=new FormData(form), category=f.get('existing')||f.get('category'), month=f.get('month'), cents=parseAmount(f.get('amount'))
@@ -586,6 +687,7 @@ async function onClick(event){
     case 'go-imports':goto('imports');break
     case 'see-entries':goto('entries');break
     case 'new-entry':editEntry();break
+    case 'save-entry':event.preventDefault();processEntry(button.form);break
     case 'new-budget':editBudget();break
     case 'edit-entry':if(demo){toast('Use seus dados para editar lançamentos.');break}editEntry(findEntry(id));break
     case 'edit-budget':if(demo){toast('Use seus dados para editar orçamentos.');break}editBudget(id);break
@@ -596,6 +698,22 @@ async function onClick(event){
     case 'install':install();break
     case 'settings':settings();break
     case 'excel':openExcel();break
+    case 'card-statement':openExcel(true);break
+    case 'reconcile':openReconciliation();break
+    case 'apply-reconciliation':event.preventDefault();applyReconciliation(button.form);break
+    case 'undo-reconciliation':{
+      const id=$('#reconcile-form').elements.summary.value
+      const entries=data.entries.map(e=>{
+        if(e.id!==id) return e
+        const next={...e}
+        delete next.reconciliation
+        return next
+      })
+      if(commit({...data,entries})){
+        dialog.close();render();toast('Conciliação desfeita. O resumo voltou aos totais.')
+      }
+      break
+    }
     case 'connect-bank':connectBankForm();break
     case 'download-workbook':
       if(imported){
@@ -609,25 +727,36 @@ async function onClick(event){
       if(!imported)break
       const input=$('#excel-year'), year=input?.value||''
       if(input&&!input.checkValidity()){input.reportValidity();break}
-      const records=importEntries(imported.parsed,year)
-      const base={...data,entries:data.entries.map(e=>e.source==='excel'&&e.legacyMonth&&!e.date&&year&&records.entries.some(item=>item.id===e.id)?
+      const statement=statementOptions()
+      if(statement&&(!statement.account||!statement.person)){
+        const field=$(statement.account?'#statement-person':'#statement-account')
+        field.value=field.value.trim()
+        field.reportValidity()
+        break
+      }
+      const records=importEntries(imported.parsed,year,statement)
+      const importedIds=new Set(records.entries.map(entry=>entry.id))
+      const base={...data,entries:data.entries.map(e=>e.source==='excel'&&e.legacyMonth&&!e.date&&year&&importedIds.has(e.id)?
         {...e,date:year+'-'+String(e.legacyMonth).padStart(2,'0')+'-01'}:e)}
-      const result=mergeEntries(base,records.entries)
+      const result=mergeImportedEntries(base,records.entries)
+      const paired=result.paired?result.paired+' compra(s) pareada(s) com lançamentos existentes.':''
       if(!commit({...base,entries:result.entries}))break
       period='all';person='all';accountFilter='';statusFilter='';query=''
       dialog.close();goto('entries')
-      toast(result.added?result.added+' lançamento(s) importado(s).':'O arquivo não contém novos lançamentos.')
+      toast([result.added?result.added+' lançamento(s) importado(s).':'O arquivo não contém novos lançamentos.',paired].filter(Boolean).join(' '))
       break
     }
     case 'delete-entry':
       modal('Excluir lançamento?','<div class="dialog-body">'+hint('Este lançamento será removido da sua lista.')+
         '<div class="actions"><button type="button" class="btn danger" data-action="really-delete-entry" data-id="'+escape(id)+'">Excluir lançamento</button></div></div>')
       break
-    case 'really-delete-entry':
-      if(commit({...data,entries:data.entries.filter(e=>e.id!==id),removed:[...new Set([...(data.removed??[]),id])]})){
+    case 'really-delete-entry':{
+      const removed=data.entries.find(e=>e.id===id)
+      if(removed&&commit({...data,entries:data.entries.filter(e=>e.id!==id),removed:[...new Set([...(data.removed??[]),id,...(removed.matchedIds??[])])]})){
         dialog.close();render();toast('Lançamento excluído.')
       }
       break
+    }
     case 'delete-budget':
       if(commit({...data,budgets:data.budgets.filter(b=>b.month!==budgetMonth||b.category!==id)})){
         dialog.close();render();toast('Limite removido.')
@@ -672,17 +801,20 @@ document.addEventListener('submit',async event=>{
   if(form.id==='protect-backup-form'||form.id==='open-backup-form')await submitBackup(form)
   if(form.id==='budget-form')processBudget(form)
   if(form.id==='bank-connect-form')await openBankWidget(form,event.submitter)
+  if(form.id==='reconcile-form')applyReconciliation(form)
   if(form.id==='bank-form'){
     const b=form.querySelector('button')
     const f=new FormData(form)
     b.disabled=true;b.textContent='Buscando lançamentos…'
     try{
       const result=await api('/api/bank/import',putJson('POST',{from:f.get('from'),to:f.get('to')}))
-      const merged=mergeEntries(data,result.entries)
-      if((merged.added||merged.updated)&&!commit({...data,entries:merged.entries})) return
+      const merged=mergeImportedEntries(data,result.entries)
+      const changed=merged.added||merged.updated||merged.paired
+      if(changed&&!commit({...data,entries:merged.entries})) return
       const status=[merged.added+' novo(s), '+merged.updated+' atualizado(s).',
+        merged.paired?merged.paired+' compra(s) pareada(s).':'',
         result.pending.length?'Conexões pendentes: '+result.pending.join(', ')+'.':'',result.currencies?'Outras moedas foram ignoradas.':''].filter(Boolean).join(' ')
-      if(merged.added||merged.updated) {period='all';person='all';accountFilter='';statusFilter='';goto('entries')}
+      if(changed) {period='all';person='all';accountFilter='';statusFilter='';goto('entries')}
       toast(status)
     }catch(e){toast(e.message,true)}
     finally{if(form.isConnected){b.disabled=false;b.innerHTML=icon('download')+'Buscar lançamentos'}}
@@ -696,6 +828,7 @@ document.addEventListener('change',async event=>{
   if(e.id==='status-filter'){statusFilter=e.value;pageNumber=1;render()}
   if(e.form?.id==='entry-form'&&e.name==='repeat')adjustEntryForm(e.form)
   if(e.form?.id==='entry-form'&&e.name==='preset')applyEntryPreset(e.form,e.value)
+  if(e.form?.id==='reconcile-form')updateReconciliation(e.form,e.name==='summary')
   if(e.id==='budget-month'&&e.value){budgetMonth=e.value;render()}
   if(e.id==='excel-file'&&e.files[0]){
     const file=e.files[0]
@@ -704,9 +837,9 @@ document.addEventListener('change',async event=>{
     try{
       if(file.size>15_000_000)throw new Error('O arquivo precisa ter até 15 MB.')
       const bytes=new Uint8Array(await file.arrayBuffer())
-      const parsed=inspectWorkbook(bytes)
-      const result=importEntries(parsed)
+      const parsed=inspectWorkbook(bytes,{csv:/\.csv$/i.test(file.name)})
       if(!e.isConnected)return
+      const result=importEntries(parsed,undefined,statementOptions())
       imported={bytes,parsed,result}
       excelPreview()
     }catch(error){if(e.isConnected)$('#import-preview').innerHTML=hint(error.message)}

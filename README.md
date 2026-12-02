@@ -39,6 +39,16 @@ A compilação gera o Worker Cloudflare em `dist/server/index.js`. O servidor de
 
 `npm run build:pages` gera a versão estática em `docs/`. Use essa pasta no GitHub Pages. Ela inclui lançamentos, orçamentos, importação do Excel e backups protegidos. Os dados ficam no navegador e podem ser transferidos pela opção **Restaurar backup**.
 
+### Conferir compras e faturas do cartão
+
+1. Importe a planilha em **Importações → Planilha Excel**. A aba **Cartões** do modelo `Controle_De_Gastos` é lida como totais mensais por cartão e pessoa.
+2. Em **Extrato de cartão → Importar extrato**, selecione um Excel ou CSV com **Data**, **Descrição** e **Valor**. Identifique o cartão, a pessoa e o sinal usado nas compras. A coluna **Tipo** pode indicar `despesa`, `estorno` ou `transferência`. Em versões com Open Finance, você também pode buscar as compras do cartão pela Pluggy.
+3. Em **Conciliar fatura**, selecione o resumo, o cartão no extrato e as datas do ciclo. Quando o total líquido de estornos bater, confirme **Contar apenas as compras**. O resumo permanece no histórico e a conciliação pode ser desfeita.
+
+Ao importar compras detalhadas de outra fonte, o app guarda uma única cópia quando encontra uma correspondência única de data, valor, tipo, descrição, conta e pessoa. Compras com diferenças ou múltiplas correspondências continuam como lançamentos separados.
+
+### Prévia no Google AI Studio
+
 No Google AI Studio, importe o repositório do GitHub e use `npm run dev` para iniciar a prévia. `npm start` também inicia a prévia. Ambos escutam em `0.0.0.0` na porta definida em `PORT`, com `3000` como padrão. A prévia aceita lançamentos manuais, importação e backups no navegador.
 
 Para uma hospedagem com sincronização e Pluggy, adapte o login e o armazenamento do servidor à plataforma escolhida e configure os segredos na hospedagem. O backup dos lançamentos inclui as categorias e os orçamentos. Em outro servidor, autorize as conexões bancárias novamente.

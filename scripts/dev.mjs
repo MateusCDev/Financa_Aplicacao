@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { parseArgs } from 'node:util'
 
@@ -15,7 +16,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(`Porta inválida: ${values.port}. Use um número entre 1 e 65535.`)
 }
 
-await import('./build.mjs')
+execFileSync(process.execPath,['scripts/build.mjs','--preview'],{stdio:'inherit'})
 const { default: site }=await import('../dist/server/index.js')
 const server=createServer(async(req,res)=>{
   try{

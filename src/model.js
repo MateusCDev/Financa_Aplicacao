@@ -12,6 +12,8 @@ export const normalize = value => String(value ?? '').normalize('NFD').replace(/
 export const today = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Sao_Paulo'}).format(new Date())
 export const empty = () => ({version:1, entries:[], budgets:[], people:[], removed:[]})
 export const dateOK = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date
+export const isCardSummary = entry => entry.source==='excel' && entry.id.startsWith('excel:cartao:')
+const validId = id => typeof id==='string' && id.length>0 && id.length<=350
 export const periodOf = entry => entry.date ? entry.date.slice(0,7) : entry.legacyMonth ? 'hist-' + String(entry.legacyMonth).padStart(2,'0') : 'sem-data'
 export const monthLabel = period => {
   if(period === 'all') return 'Todos os períodos'
@@ -29,9 +31,15 @@ function entryValuesOK(e) {
     && (e.status==null || e.status==='realizado' || e.status==='previsto')
 }
 export function entryOK(e) {
-  if(!e || typeof e.id!=='string' || !e.id.length || e.id.length>350 || !entryValuesOK(e)) return false
+  if(!e || !validId(e.id) || !entryValuesOK(e)) return false
   if(!['manual','excel','banco','demo'].includes(e.source)) return false
   if(e.legacyMonth!=null&&(!Number.isInteger(e.legacyMonth)||e.legacyMonth<1||e.legacyMonth>12)) return false
+  if(e.matchedIds!=null&&(!Array.isArray(e.matchedIds)||e.matchedIds.length>2||e.matchedIds.some(id=>!validId(id)||id===e.id)||new Set(e.matchedIds).size!==e.matchedIds.length)) return false
+  if(e.reconciliation!=null){
+    const {account,person,from,to}=e.reconciliation
+    const textOK=value=>typeof value==='string'&&value.length>0&&value.length<=250
+    if(!isCardSummary(e)||!textOK(account)||!textOK(person)||!dateOK(from)||!dateOK(to)||from>to) return false
+  }
   if(e.schedule!=null){
     const {kind,index,count}=e.schedule
     if(typeof kind!=='string'||!Object.hasOwn(repeatLabels,kind)||!Number.isInteger(index)||!Number.isInteger(count)||index<1||index>count||count<2||count>maxRepeats) return false
@@ -49,6 +57,7 @@ export function validState(data) {
 export function totals(entries) {
   const result={income:0,spending:0,reserved:0,plannedIncome:0,plannedSpending:0,plannedReserved:0,categories:new Map()}
   for(const e of entries){
+    if(e.reconciliation) continue
     const planned=isPlanned(e)
     if(e.type==='receita') result[planned?'plannedIncome':'income']+=e.cents
     if(e.type==='transferencia'&&e.category==='Reservas') result[planned?'plannedReserved':'reserved']+=e.cents
@@ -92,12 +101,15 @@ export function scheduleEntries(entry,kind,count,asOf,makeId) {
 export function mergeEntries(data, incoming, preserveEdits = true) {
   const existing=new Map(data.entries.map(e=>[e.id,e]))
   const removed=new Set(data.removed ?? [])
+  const matched=new Set(data.entries.flatMap(e=>e.matchedIds??[]))
   let added=0, updated=0
   for(const entry of incoming) {
-    if(!entryOK(entry) || removed.has(entry.id)) continue
+    if(!entryOK(entry) || removed.has(entry.id) || matched.has(entry.id)) continue
     const previous=existing.get(entry.id)
     if(!previous) {
+      if(entry.matchedIds?.some(id=>existing.has(id)||matched.has(id)||removed.has(id))) continue
       existing.set(entry.id,entry)
+      for(const id of entry.matchedIds??[]) matched.add(id)
       added++
     } else if (!preserveEdits || previous.source === 'banco') {
       const next={...previous, ...entry, ...previous.overrides}
