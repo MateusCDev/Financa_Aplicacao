@@ -5,6 +5,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
+    "dev:local": "node scripts/dev.mjs --host 127.0.0.1 --port 4173",
+    "start": "node scripts/dev.mjs",
     "build:pages": "node scripts/build-pages.mjs"
   },
   "dependencies": {

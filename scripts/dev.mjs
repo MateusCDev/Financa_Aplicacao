@@ -1,9 +1,21 @@
 import { createServer } from 'node:http'
 import { parseArgs } from 'node:util'
-import './build.mjs'
 
-const args=process.argv.slice(2).filter(value=>value!=='--')
-const {values}=parseArgs({args,options:{host:{type:'string',default:'127.0.0.1'},port:{type:'string',default:'4173'},strictPort:{type:'boolean'}}})
+const args = process.argv.slice(2).filter(value => value !== '--')
+const { values } = parseArgs({
+  args,
+  options: {
+    host: { type: 'string', default: '0.0.0.0' },
+    port: { type: 'string', default: process.env.PORT || '3000' },
+    strictPort: { type: 'boolean' }
+  }
+})
+const port = Number(values.port)
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(`Porta inválida: ${values.port}. Use um número entre 1 e 65535.`)
+}
+
+await import('./build.mjs')
 const { default: site }=await import('../dist/server/index.js')
 const server=createServer(async(req,res)=>{
   try{
@@ -16,4 +28,4 @@ const server=createServer(async(req,res)=>{
     res.end(Buffer.from(await response.arrayBuffer()))
   }catch{res.writeHead(500).end('Erro de prévia')}
 })
-server.listen(Number(values.port),values.host,()=>console.log('Casa em Dia ouvindo em',values.port))
+server.listen(port, values.host, () => console.log(`Casa em Dia ouvindo em ${values.host}:${port}`))

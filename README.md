@@ -24,7 +24,7 @@ Requer Node.js 22 ou mais recente.
 
 ```sh
 npm ci
-npm run dev
+npm run dev:local
 ```
 
 Abra http://127.0.0.1:4173. Essa versão guarda os dados no navegador e aceita importação, exportação e lançamentos manuais. A sincronização na nuvem e a leitura bancária usam os serviços privados configurados na publicação.
@@ -39,7 +39,9 @@ A compilação gera o Worker Cloudflare em `dist/server/index.js`. O servidor de
 
 `npm run build:pages` gera a versão estática em `docs/`. Use essa pasta no GitHub Pages. Ela inclui lançamentos, orçamentos, importação do Excel e backups protegidos. Os dados ficam no navegador e podem ser transferidos pela opção **Restaurar backup**.
 
-No Google AI Studio, o código pode ser importado do GitHub para edição. Para uma hospedagem com sincronização e Pluggy, adapte o login e o armazenamento do servidor à plataforma escolhida e configure os segredos na hospedagem. O backup dos lançamentos inclui as categorias e os orçamentos. Em outro servidor, autorize as conexões bancárias novamente.
+No Google AI Studio, importe o repositório do GitHub e use `npm run dev` para iniciar a prévia. `npm start` também inicia a prévia. Ambos escutam em `0.0.0.0` na porta definida em `PORT`, com `3000` como padrão. A prévia aceita lançamentos manuais, importação e backups no navegador.
+
+Para uma hospedagem com sincronização e Pluggy, adapte o login e o armazenamento do servidor à plataforma escolhida e configure os segredos na hospedagem. O backup dos lançamentos inclui as categorias e os orçamentos. Em outro servidor, autorize as conexões bancárias novamente.
 
 ## Ativar o Open Finance
 

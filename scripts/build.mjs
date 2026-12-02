@@ -13,8 +13,16 @@ const staticFiles={
 }
 await mkdir('dist/server',{recursive:true})
 await mkdir('dist/.openai',{recursive:true})
-const compiled=await build({entryPoints:['src/app.js'],bundle:true,write:false,format:'esm',target:'es2022',minify:true})
-const assets={'/app.js':{data:compiled.outputFiles[0].text,type:'application/javascript; charset=utf-8'}}
+const clientBuild={bundle:true,write:false,format:'esm',target:'es2022',minify:true}
+const [compiled,widget]=await Promise.all([
+  build({...clientBuild,entryPoints:['src/app.js'],external:['/pluggy-widget.js']}),
+  build({...clientBuild,stdin:{contents:"export { PluggyConnect } from 'pluggy-connect-sdk'",resolveDir:process.cwd()}})
+])
+const javascript='application/javascript; charset=utf-8'
+const assets={
+  '/app.js':{data:compiled.outputFiles[0].text,type:javascript},
+  '/pluggy-widget.js':{data:widget.outputFiles[0].text,type:javascript}
+}
 for(const [route,[file,type]] of Object.entries(staticFiles)){
   const bytes=await readFile('public/'+file)
   assets[route]={type,data:route.endsWith('.png')?bytes.toString('base64'):bytes.toString('utf8'),binary:route.endsWith('.png')}
