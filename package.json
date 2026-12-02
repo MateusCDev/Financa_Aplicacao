@@ -10,6 +10,7 @@
   "dependencies": {
     "esbuild": "0.25.12",
     "fflate": "0.8.2",
+    "pluggy-connect-sdk": "2.16.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
 }

@@ -75,7 +75,7 @@ export function importEntries(parsed, year) {
       entries.push({
         id:legacyID('cartao',item.row,item.col),description:'Total mensal · '+item.account,
         date:year ? year+'-'+mm+'-01':'',legacyMonth:i+1,type:item.value<0?'estorno':'despesa',
-        cents:cents(item.value),category:'Cartão',person:item.person,account:item.account,source:'excel'
+        cents:cents(item.value),category:'Cartão',person:item.person,account:item.account,source:'excel',payment:'cartao'
       })
     }
     for(const item of parsed.cashItems) {

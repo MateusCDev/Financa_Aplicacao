@@ -6,7 +6,7 @@ const files=['styles.css','app.js','app.webmanifest','icon-192.png','icon-512.pn
 const resources=new Set([homepage,...files.map(file=>new URL(file,scope).href)])
 
 self.addEventListener('install',event=>{
-  event.waitUntil(caches.open(version).then(cache=>cache.addAll([...resources])).then(()=>self.skipWaiting()))
+  event.waitUntil(caches.open(version).then(cache=>cache.addAll([...resources].map(url=>new Request(url,{redirect:'error',cache:'reload'})))).then(()=>self.skipWaiting()))
 })
 
 self.addEventListener('activate',event=>{
@@ -19,7 +19,7 @@ self.addEventListener('fetch',event=>{
   const {request}=event
   const url=new URL(request.url)
   if(request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return
-  if(request.mode==='navigate'){
+  if(request.mode==='navigate'&&(url.pathname===scope.pathname||url.pathname===scope.pathname+'index.html')){
     event.respondWith(fetch(request).catch(()=>caches.match(homepage)))
   }else if(resources.has(url.href)){
     event.respondWith(fetch(request).catch(()=>caches.match(url.href)))

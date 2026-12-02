@@ -1,6 +1,7 @@
-import {categories,household,empty,validState,money,normalize,today,monthLabel,periodOf,parseAmount,mergeEntries,totals} from './model.js'
+import {categories,household,empty,validState,money,normalize,today,monthLabel,periodOf,parseAmount,mergeEntries,totals,paymentLabels,repeatLabels,maxRepeats,isPlanned,scheduleEntries} from './model.js'
 import {inspectWorkbook,importEntries} from './legacy.js'
 import {decorateWorkbook} from './workbook.js'
+import {isProtectedBackup,maxBackupBytes,openBackup,protectBackup} from './backup.js'
 
 const $=selector=>document.querySelector(selector)
 const content=$('#content'), header=$('#page-header'), dialog=$('#dialog')
@@ -13,11 +14,20 @@ const action=(name,label,ico='',level='')=>'<button type="button" class="btn '+l
 const smallIcon=(name,label,ico,id)=>'<button type="button" title="'+escape(label)+'" aria-label="'+escape(label)+'" class="icon-btn" data-action="'+name+'" data-id="'+escape(id)+'">'+icon(ico)+'</button>'
 const hint=text=>'<p class="hint">'+escape(text)+'</p>'
 const blank=text=>'<div class="blank">'+escape(text)+'</div>'
-const githubPages=document.documentElement.dataset.host==='pages'
-const localKey='casa-em-dia-v1'+(githubPages?':'+new URL('.',location.href).pathname:'')
+const sitePath=new URL('.',location.href).pathname
+const pagesMode=document.documentElement.dataset.host==='pages'
+const localKey='casa-em-dia-v1'+(pagesMode?':'+sitePath:'')
 const monthNow=()=>today().slice(0,7)
 const signedAmount=e=>(e.type==='despesa'?'− ':e.type==='transferencia'?'':'+ ')+format(e.cents)
 const typeLabel={receita:'Receita',despesa:'Despesa',transferencia:'Transferência',estorno:'Estorno'}
+const presets={
+  salario:{label:'Salário',type:'receita',category:'Salário'},
+  cartao:{label:'Compra no cartão',type:'despesa',category:'Cartão',payment:'cartao'},
+  fixa:{label:'Conta fixa mensal',type:'despesa',category:'Contas da casa',repeat:'mensal',status:'previsto'},
+  gasto:{label:'Gasto do dia',type:'despesa',category:'Outros'},
+  reserva:{label:'Reserva',type:'transferencia',category:'Reservas'}
+}
+const statusLabel={realizado:'Realizado',previsto:'Previsto'}
 const srcLabel={manual:'Manual',excel:'Excel',banco:'Banco',demo:'Exemplo'}
 const findEntry=id=>visibleData().entries.find(e=>e.id===id)
 const distinct=values=>[...new Set(values)].sort((a,b)=>a.localeCompare(b,'pt-BR'))
@@ -35,9 +45,10 @@ try{saved=JSON.parse(localStorage.getItem(localKey)||'{}')??{}}catch{}
 let data=validState(saved.data)?saved.data:empty()
 let demo=typeof saved.demo==='boolean'?saved.demo:!hasData(data)
 let sync=!!saved.sync, dirty=!!saved.dirty, revision=saved.revision??null
-let features={sync:false,bank:false}, statusReady=false, syncPending=false, syncPulling=false, conflict=false, storageWarned=false
-let page='dashboard', period=monthNow(), person='all', query='', pageNumber=1, budgetMonth=monthNow()
-let installPrompt, imported, noticeTimer, syncTimer
+let features={sync:false,bank:false,bankConnect:false,bankCount:0}, statusReady=false, syncPending=false, syncPulling=false, conflict=false, storageWarned=false
+let page='dashboard', period=monthNow(), person='all', accountFilter='', statusFilter='', query='', pageNumber=1, budgetMonth=monthNow()
+let installPrompt, imported, noticeTimer, syncTimer, protectedSnapshot
+let bankWidgetOpening=false
 
 function sample(){
   const e=(id,offset,day,description,cents,category,type='despesa',person='Casa')=>({id:'sample-'+id,date:shiftMonth(monthNow(),offset)+'-'+String(day).padStart(2,'0'),description,cents,category,type,person,account:'',source:'demo'})
@@ -145,7 +156,7 @@ async function pushSync(){
 }
 async function init(){
   render()
-  if(githubPages)return
+  if(pagesMode)return
   try{
     features=await api('/api/status')
     statusReady=true
@@ -156,18 +167,23 @@ async function init(){
 function sectionTitle(title,description,extra=''){
   return '<div class="panel-head"><div><h2>'+escape(title)+'</h2>'+(description?hint(description):'')+'</div>'+extra+'</div>'
 }
-function filters(extra=''){
+function filters(extra='',showStatus=false){
   const current=visibleData()
   const periods=distinct([monthNow(),...current.entries.map(periodOf),...current.budgets.map(b=>b.month)]).reverse()
   if(!periods.includes(period)&&period!=='all') periods.push(period)
   const people=distinct([household,...current.people,...current.entries.map(e=>e.person)])
   if(!people.includes(person)) person='all'
+  const accounts=distinct(current.entries.map(e=>e.account).filter(Boolean))
+  if(!accounts.includes(accountFilter)) accountFilter=''
   return '<div class="filter-line"><div class="filters"><label for="period">Período</label><select id="period">'+option('all','Todos os períodos',period)+periods.map(p=>option(p,monthLabel(p),period)).join('')+
-    '</select><label for="person">Pessoa</label><select id="person">'+option('all','Toda a família',person)+people.map(p=>option(p,p,person)).join('')+'</select></div>'+extra+'</div>'
+    '</select><label for="person">Pessoa</label><select id="person">'+option('all','Toda a família',person)+people.map(p=>option(p,p,person)).join('')+'</select>'+
+    (accounts.length?'<label for="account-filter">Conta</label><select id="account-filter">'+option('','Todas as contas',accountFilter)+accounts.map(v=>option(v,v,accountFilter)).join('')+'</select>':'')+
+    (showStatus?'<label for="status-filter">Status</label><select id="status-filter">'+option('','Todos',statusFilter)+Object.entries(statusLabel).map(([key,label])=>option(key,label,statusFilter)).join('')+'</select>':'')+
+    '</div>'+extra+'</div>'
 }
 function scoped(lookUp=false){
-  const entries=visibleData().entries.filter(e=>(period==='all'||periodOf(e)===period)&&(person==='all'||e.person===person))
-  return lookUp&&query?entries.filter(e=>normalize([e.description,e.person,e.account,e.category].join(' ')).includes(normalize(query))):entries
+  const entries=visibleData().entries.filter(e=>(period==='all'||periodOf(e)===period)&&(person==='all'||e.person===person)&&(!accountFilter||e.account===accountFilter)&&(!lookUp||!statusFilter||(e.status??'realizado')===statusFilter))
+  return lookUp&&query?entries.filter(e=>normalize([e.description,e.person,e.account,e.category,paymentLabels[e.payment]].join(' ')).includes(normalize(query))):entries
 }
 function budgetOptions(placeholder='Escolha uma categoria'){
   return option('',placeholder)+distinct([...categories,...data.entries.map(e=>e.category),...data.budgets.map(b=>b.category)]).map(v=>option(v)).join('')
@@ -210,25 +226,34 @@ function categoryBreakdown(current){
 function entriesTable(entries,edit=false){
   if(!entries.length) return blank('Nenhum lançamento encontrado para estes filtros.')
   return '<div class="table-wrap"><table><thead><tr><th>Lançamento</th><th>Data</th><th class="desktop-cell">Pessoa</th><th class="desktop-cell">Categoria</th><th class="amount">Valor</th>'+
-    (edit?'<th aria-label="Editar"></th>':'')+'</tr></thead><tbody>'+entries.map(e=>'<tr><td><strong>'+escape(e.description)+'</strong><small>'+escape([typeLabel[e.type],srcLabel[e.source],e.account].filter(Boolean).join(' · '))+'</small></td><td>'+escape(strDate(e))+'</td><td class="desktop-cell">'+escape(e.person)+'</td><td class="desktop-cell">'+escape(e.category)+'</td><td class="amount '+(e.type==='despesa'?'negative':e.type==='transferencia'?'':'positive')+'">'+signedAmount(e)+'</td>'+
+    (edit?'<th aria-label="Editar"></th>':'')+'</tr></thead><tbody>'+entries.map(e=>'<tr><td><strong>'+escape(e.description)+'</strong><small>'+escape([typeLabel[e.type],srcLabel[e.source],e.account,paymentLabels[e.payment],e.schedule?repeatLabels[e.schedule.kind]+' '+e.schedule.index+'/'+e.schedule.count:''].filter(Boolean).join(' · '))+'</small>'+
+    (isPlanned(e)?'<span class="tag planned-tag">Previsto</span>':'')+'</td><td>'+escape(strDate(e))+'</td><td class="desktop-cell">'+escape(e.person)+'</td><td class="desktop-cell">'+escape(e.category)+'</td><td class="amount '+(e.type==='despesa'?'negative':e.type==='transferencia'?'':'positive')+'">'+signedAmount(e)+'</td>'+
     (edit?'<td><div class="row-actions">'+smallIcon('edit-entry','Editar lançamento','edit',e.id)+'</div></td>':'')+'</tr>').join('')+'</tbody></table></div>'
 }
 const byLatest=(a,b)=>periodOf(b).localeCompare(periodOf(a))||b.date.localeCompare(a.date)
 function overview(){
-  const entries=scoped(), view=totals(entries), all=visibleData().entries.filter(e=>person==='all'||e.person===person)
-  return filters()+'<div class="cards">'+card('Receitas',view.income,'income','','Entradas do período')+
+  const filtersMarkup=filters()
+  const entries=scoped(), view=totals(entries)
+  const all=visibleData().entries.filter(e=>(person==='all'||e.person===person)&&(!accountFilter||e.account===accountFilter))
+  const plan=[
+    ['Receitas previstas',view.plannedIncome],['Despesas previstas',view.plannedSpending],
+    ['Reservas realizadas',view.reserved],['Reservas previstas',view.plannedReserved]
+  ].filter(([,value])=>value)
+  const planning=plan.length?'<article class="panel"><h2>Planejamento</h2><dl class="plan-totals">'+plan.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+format(value)+'</dd></div>').join('')+'</dl></article>':''
+  return filtersMarkup+'<div class="cards">'+card('Receitas',view.income,'income','','Entradas do período')+
     card('Despesas',view.spending,'spend','expense','Gastos líquidos de estornos')+
-    card('Saldo',view.balance,'wallet','balance','Receitas menos despesas')+'</div>'+
+    card('Saldo',view.balance,'wallet','balance','Receitas menos despesas realizadas')+'</div>'+planning+
     '<div class="dashboard-grid"><article class="panel">'+sectionTitle('Evolução mensal','Receitas e despesas em R$', '<div class="legend"><span><i></i>Receitas</span><span><i class="vs"></i>Despesas</span></div>')+chart(all)+
     '</article><article class="panel">'+sectionTitle('Despesas por categoria','Maiores gastos do período')+categoryBreakdown(view)+'</article></div><article class="panel">'+
     sectionTitle('Lançamentos recentes','',action('see-entries','Ver lançamentos','','small'))+entriesTable([...entries].sort(byLatest).slice(0,5))+'</article>'
 }
 function entriesPage(){
+  const search='<div class="filters"><input id="search" type="search" placeholder="Buscar lançamentos" aria-label="Buscar lançamentos" value="'+escape(query)+'"></div>'
+  const filtersMarkup=filters(search,true)
   const entries=scoped(true).sort(byLatest)
   const count=Math.max(1,Math.ceil(entries.length/30))
   pageNumber=Math.min(pageNumber,count)
-  const search='<div class="filters"><input id="search" type="search" placeholder="Buscar lançamentos" aria-label="Buscar lançamentos" value="'+escape(query)+'"></div>'
-  return filters(search)+'<article class="panel">'+sectionTitle('Lançamentos',entries.length+' encontrado'+(entries.length===1?'':'s'))+entriesTable(entries.slice((pageNumber-1)*30,pageNumber*30),true)+
+  return filtersMarkup+'<article class="panel">'+sectionTitle('Lançamentos',entries.length+' encontrado'+(entries.length===1?'':'s'))+entriesTable(entries.slice((pageNumber-1)*30,pageNumber*30),true)+
     (count>1?'<div class="list-tools">'+action('prev-page','Anterior','','small')+'<span class="aux">Página '+pageNumber+' de '+count+'</span>'+action('next-page','Próxima','','small')+'</div>':'')+'</article>'
 }
 function budgetsPage(){
@@ -244,18 +269,32 @@ function budgetsPage(){
         '<p class="aux">'+escape(used>b.cents?format(used-b.cents)+' acima do limite':format(b.cents-used)+' disponíveis')+'</p></div>'
     }).join('')+'</div>':blank('Crie um limite para acompanhar os gastos de uma categoria.'))+'</article>'
 }
+function bankNoticeText(notice) {
+  if(!notice) return ''
+  const label={'item/created':'conexão criada','item/updated':'conexão atualizada','item/error':'erro de conexão'}[notice.event]
+  if(!label) return ''
+  const received=new Date(notice.receivedAt)
+  if(!Number.isFinite(received.getTime())) return ''
+  const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:'America/Sao_Paulo'}).format(received)
+  return hint('Última notificação da Pluggy · '+label+' · '+notice.person+' · '+date)
+}
 function importsPage(){
   const end=today()
-  const bankPageNote='<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('bank')+'</span><h2>Open Finance</h2></div><p>A conexão bancária precisa de um servidor configurado. Esta versão do GitHub Pages aceita lançamentos manuais e importação de arquivos.</p></article>'
-  return '<div class="feature-grid"><article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('upload')+'</span><h2>Planilha Excel</h2></div>'+
+  const count=features.bankCount??0
+  const connections=count===1?'1 conexão cadastrada':count+' conexões cadastradas'
+  const excelPanel='<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('upload')+'</span><h2>Planilha Excel</h2></div>'+
     '<p>Traga os gastos da sua planilha ou baixe uma cópia com o painel profissional.</p><div class="actions">'+action('excel','Selecionar arquivo','upload','primary')+'</div>'+
     hint('Formatos .xlsx e .csv. A leitura da planilha é feita neste dispositivo.')+
-    '<details><summary>Colunas compatíveis</summary><p class="hint">A planilha Controle_De_Gastos é reconhecida automaticamente. Para outras planilhas, use Data, Descrição e Valor. Tipo, Pessoa, Categoria e Conta são opcionais. Sem Tipo, deixe os valores das despesas negativos.</p></details></article>'+
-    (githubPages?bankPageNote:'<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('bank')+'</span><h2>Open Finance</h2>'+(features.bank?'<span class="tag">Configurado</span>':'')+'</div>'+
-    '<p>Importe lançamentos de contas e cartões já autorizados no Meu Pluggy.</p>'+
+    '<details><summary>Colunas compatíveis</summary><p class="hint">A planilha Controle_De_Gastos é reconhecida automaticamente. Para outras planilhas, use Data, Descrição e Valor. Tipo, Pessoa, Categoria e Conta são opcionais. Sem Tipo, deixe os valores das despesas negativos.</p></details></article>'
+  if(pagesMode)return excelPanel
+  return '<div class="feature-grid">'+excelPanel+
+    '<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('bank')+'</span><h2>Open Finance</h2>'+(count?'<span class="tag">'+connections+'</span>':'')+'</div>'+
+    '<p>Vincule contas para importar seus lançamentos de bancos e cartões.</p>'+
+    bankNoticeText(features.bankNotice)+
+    (features.bankConnect?'<div class="actions">'+action('connect-bank',count?'Vincular outro banco':'Vincular conta','bank',features.bank?'':'primary')+'</div>':'')+
     (features.bank?'<form id="bank-form"><div class="form-grid"><label class="field">De<input type="date" name="from" required value="'+end.slice(0,7)+'-01"></label><label class="field">Até<input type="date" name="to" required value="'+end+'"></label></div><div class="actions"><button type="submit" class="btn primary">'+icon('download')+'Buscar lançamentos</button></div></form>':
-      hint(statusReady?'A integração precisa de configuração no servidor antes de consultar bancos reais.':'O servidor de integração não está disponível nesta sessão.'))+
-    '<details><summary>Como ativar o Open Finance</summary><ol><li>Conecte as contas no <a href="https://meu.pluggy.ai/" target="_blank" rel="noreferrer">Meu Pluggy</a>.</li><li>Vincule a conexão a um aplicativo no painel da Pluggy e copie o ID da conexão.</li><li>Defina PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET e PLUGGY_ITEMS nos segredos deste Site. A última variável recebe uma lista JSON de objetos com id e person.</li></ol><p class="hint"><a href="https://docs.pluggy.ai/en/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article>')+'</div>'
+      hint(features.bankConnect?'Vincule uma conta para consultar seus lançamentos.':statusReady?'Adicione as credenciais da Pluggy nos segredos do Site para habilitar a conexão.':'O servidor de integração não está disponível nesta sessão.'))+
+    '<details><summary>Como vincular contas</summary><p class="hint">Escolha MeuPluggy na janela da Pluggy. Selecione e autorize um banco por vez. Para consultar o cadastro, abra Connected Items no Demo do seu aplicativo no painel da Pluggy.</p><p class="hint"><a href="https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article></div>'
 }
 function render(){
   const names={dashboard:['Visão geral','Acompanhe o orçamento e os gastos da sua família.'],entries:['Lançamentos','Consulte e atualize as movimentações.'],budgets:['Orçamentos','Defina limites mensais de gasto.'],imports:['Importações','Adicione o histórico do Excel ou consulte suas contas bancárias.']}
@@ -284,17 +323,44 @@ function modal(title,markup){
 }
 function editEntry(entry){
   const current=entry||{}
-  modal(entry?'Editar lançamento':'Novo lançamento','<form id="entry-form" class="dialog-body"><div class="form-grid"><label class="field full">Descrição<input name="description" required maxlength="250" value="'+escape(current.description)+'"></label>'+
+  const accounts=distinct(data.entries.map(e=>e.account).filter(Boolean))
+  modal(entry?'Editar lançamento':'Novo lançamento','<form id="entry-form" class="dialog-body">'+
+    (entry?'':'<label class="field">Preencher como<select name="preset">'+option('','Lançamento avulso')+Object.entries(presets).map(([key,preset])=>option(key,preset.label)).join('')+'</select></label>')+
+    '<div class="form-grid"><label class="field full">Descrição<input name="description" required maxlength="250" value="'+escape(current.description)+'"></label>'+
     '<label class="field">Tipo<select name="type">'+Object.entries(typeLabel).map(([key,label])=>option(key,label,current.type||'despesa')).join('')+'</select></label>'+
-    '<label class="field">Valor (R$)<input name="amount" required inputmode="decimal" value="'+(entry?(entry.cents/100).toFixed(2).replace('.',','):'')+'" placeholder="0,00"></label>'+
+    '<label class="field"><span id="amount-label">Valor (R$)</span><input name="amount" required inputmode="decimal" value="'+(entry?(current.cents/100).toFixed(2).replace('.',','):'')+'" placeholder="0,00"></label>'+
     '<label class="field">Data<input name="date" type="date" value="'+escape(entry?current.date:today())+'"'+(entry?'':' required')+'></label>'+
+    '<label class="field">Status<select name="status">'+Object.entries(statusLabel).map(([key,label])=>option(key,label,current.status??'realizado')).join('')+'</select></label>'+
     '<label class="field">Pessoa<input name="person" required maxlength="80" list="people-list" value="'+escape(current.person||household)+'"></label>'+
     '<label class="field">Categoria<input name="category" required maxlength="80" list="category-list" value="'+escape(current.category||'')+'" placeholder="Ex. Alimentação"></label>'+
-    '<label class="field">Conta ou cartão<input name="account" maxlength="180" value="'+escape(current.account||'')+'"></label></div>'+
+    '<label class="field">Conta ou cartão<input name="account" maxlength="180" list="account-list" value="'+escape(current.account||'')+'"></label>'+
+    '<label class="field">Forma de pagamento<select name="payment">'+option('','Não informada',current.payment??'')+Object.entries(paymentLabels).map(([key,label])=>option(key,label,current.payment)).join('')+'</select></label>'+
+    (entry?'':'<label class="field">Frequência<select name="repeat">'+option('unico','Uma vez')+option('parcelado','Parcelar o valor total')+option('mensal','Repetir valor mensalmente')+'</select></label>'+
+      '<label class="field" id="repeat-count-field" hidden><span id="repeat-count-label">Número de meses</span><input name="repeat-count" type="number" value="2" min="2" max="'+maxRepeats+'" step="1" disabled></label>')+'</div>'+
     '<datalist id="people-list">'+distinct([household,...data.people,...data.entries.map(e=>e.person)]).map(v=>option(v)).join('')+'</datalist>'+
     '<datalist id="category-list">'+budgetOptions('')+'</datalist>'+
+    '<datalist id="account-list">'+accounts.map(v=>option(v)).join('')+'</datalist>'+
     '<input type="hidden" name="id" value="'+escape(current.id||'')+'"><div class="actions">'+(entry?'<button type="button" class="btn danger" data-action="delete-entry" data-id="'+escape(entry.id)+'">Excluir</button>':'')+
     '<button type="submit" class="btn primary">Salvar lançamento</button></div></form>')
+}
+function adjustEntryForm(form){
+  const kind=form.elements.repeat.value
+  const repeats=kind!=='unico'
+  const count=form.elements['repeat-count']
+  $('#repeat-count-field').hidden=!repeats
+  count.disabled=!repeats
+  count.required=repeats
+  $('#repeat-count-label').textContent=kind==='parcelado'?'Número de parcelas':'Número de meses'
+  $('#amount-label').textContent=kind==='parcelado'?'Valor total (R$)':kind==='mensal'?'Valor mensal (R$)':'Valor (R$)'
+}
+function applyEntryPreset(form,id){
+  const preset=presets[id]
+  if(!preset) return
+  for(const field of ['type','category','payment','repeat','status']){
+    const defaults={payment:'',repeat:'unico',status:'realizado'}
+    form.elements[field].value=preset[field]??defaults[field]
+  }
+  adjustEntryForm(form)
 }
 function editBudget(category=''){
   const b=data.budgets.find(b=>b.month===budgetMonth&&b.category===category)
@@ -331,10 +397,10 @@ function saveFile(contents,name,mime){
   setTimeout(()=>URL.revokeObjectURL(href),30_000)
 }
 function settings(){
-  if(githubPages){
-    modal('Dispositivos e backup','<div class="dialog-body">'+hint('Esta versão guarda os dados neste navegador. Use o backup JSON para levar os lançamentos e os orçamentos a outro aparelho.')+
-      '<div class="actions">'+action('backup','Baixar backup','download')+action('restore','Restaurar backup','upload')+'</div>'+
-      '<div class="divider">'+action('install','Instalar aplicativo','download')+'</div></div>')
+  const backupSection='<div class="actions">'+action('backup','Baixar backup protegido','download','primary')+action('restore','Restaurar backup','upload')+'</div>'
+  if(pagesMode){
+    modal('Dispositivos e backup','<div class="dialog-body">'+hint('Os dados desta edição ficam neste navegador. Use o backup protegido para restaurá-los em outro aparelho.')+
+      backupSection+'<div class="divider">'+action('install','Instalar aplicativo','download')+'</div></div>')
     return
   }
   const available=features.sync
@@ -346,8 +412,8 @@ function settings(){
       sync?'Ativa nesta conta. Abra o mesmo endereço no outro aparelho e ative a sincronização para acessar a cópia.':
         'Ative para guardar seus lançamentos na sua conta e acessar os mesmos dados no celular e no PC.')+
     (buttons?'<div class="actions">'+buttons+'</div>':hint('Sincronização indisponível nesta sessão.'))+
-    '<h3 class="divider">Backup de dados</h3>'+hint('Use o arquivo JSON para guardar uma cópia ou transferir os dados manualmente.')+
-    '<div class="actions">'+action('backup','Baixar backup','download')+action('restore','Restaurar backup','upload')+'</div>'+
+    '<h3 class="divider">Backup de dados</h3>'+hint('Guarde seus dados em um arquivo para restaurar em outro aparelho.')+
+    backupSection+
     '<div class="actions divider">'+action('install','Instalar aplicativo','download')+'<a class="btn" href="/casa-em-dia-codigo.zip" download>'+icon('download')+'Baixar código-fonte</a></div></div>')
 }
 function install(){
@@ -359,22 +425,78 @@ function showRestorer(){
   modal('Restaurar ou mesclar backup','<div class="dialog-body">'+hint('Os lançamentos e orçamentos já presentes serão preservados.')+
     '<label class="field">Arquivo de backup JSON<input id="restore-file" type="file" accept=".json,application/json"></label></div>')
 }
+function showBackupForm(){
+  modal('Baixar backup protegido','<form id="protect-backup-form" class="dialog-body">'+
+    hint('Guarde a senha em um lugar seguro. Ela será necessária para restaurar o arquivo.')+
+    '<label class="field">Senha do backup<input name="password" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>'+
+    '<label class="field">Repita a senha<input name="confirmation" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>'+
+    '<div class="actions"><button type="submit" class="btn primary">'+icon('download')+'Baixar backup protegido</button></div></form>')
+}
+function showUnlockForm(envelope){
+  protectedSnapshot=envelope
+  modal('Desbloquear backup','<form id="open-backup-form" class="dialog-body">'+
+    '<label class="field">Senha do backup<input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>'+
+    '<div class="actions"><button type="submit" class="btn primary">Restaurar dados</button></div></form>')
+}
+function restoreData(restored){
+  if(!validState(restored)) throw new Error('O arquivo não é um backup válido do Casa em Dia.')
+  const currentIds=new Set(data.entries.map(e=>e.id))
+  const missing=restored.entries.filter(e=>!currentIds.has(e.id))
+  const removed=distinct([...(data.removed??[]),...(restored.removed??[]).filter(id=>!currentIds.has(id))])
+  const merged=mergeEntries({...data,removed},missing)
+  const budgets=new Map(restored.budgets.map(b=>[b.month+'|'+b.category,b]))
+  for(const b of data.budgets)budgets.set(b.month+'|'+b.category,b)
+  if(commit({...data,entries:merged.entries,budgets:[...budgets.values()],people:distinct([...data.people,...restored.people]),removed})){
+    period='all';person='all';accountFilter='';statusFilter=''
+    dialog.close();render();toast('Backup mesclado com os dados deste aparelho.')
+  }
+}
+async function submitBackup(form){
+  const fields=new FormData(form), password=fields.get('password')
+  const protecting=form.id==='protect-backup-form'
+  if(protecting&&password!==fields.get('confirmation')){toast('As duas senhas precisam ser iguais.',true);return}
+  const button=form.querySelector('button[type="submit"]')
+  button.disabled=true
+  try{
+    if(protecting){
+      const envelope=await protectBackup(data,password)
+      if(!form.isConnected)return
+      saveFile(JSON.stringify(envelope),'Casa_Em_Dia_Protegido_'+today()+'.json','application/json')
+      dialog.close()
+      toast('Backup protegido pronto.')
+    }else{
+      const restored=await openBackup(protectedSnapshot,password)
+      if(form.isConnected)restoreData(restored)
+    }
+  }catch(error){if(form.isConnected)toast(error.message,true)}
+  finally{if(form.isConnected)button.disabled=false}
+}
 function processEntry(form){
   const f=new FormData(form)
   const id=f.get('id'), existing=id&&data.entries.find(e=>e.id===id)
   const fields={description:f.get('description').trim(),cents:parseAmount(f.get('amount')),date:f.get('date'),
-    category:f.get('category').trim(),type:f.get('type'),person:f.get('person').trim(),account:f.get('account').trim()}
+    category:f.get('category').trim(),type:f.get('type'),person:f.get('person').trim(),account:f.get('account').trim(),
+    payment:f.get('payment'),status:f.get('status')}
   if(!fields.cents||!fields.description||!fields.category||!fields.person){toast('Preencha os campos e informe um valor maior que zero.',true);return}
   const e={...existing,...fields,id:existing?existing.id:crypto.randomUUID(),source:existing?.source||'manual'}
-  if(existing?.source==='banco') e.overrides=Object.fromEntries(Object.entries(fields).filter(([k,v])=>existing[k]!==v||Object.hasOwn(existing.overrides??{},k)))
+  if(existing?.source==='banco'){
+    const defaults={payment:'',status:'realizado'}
+    e.overrides=Object.fromEntries(Object.entries(fields).filter(([key,value])=>
+      (existing[key]??defaults[key])!==value||Object.hasOwn(existing.overrides??{},key)))
+  }
   if(e.date && e.date!==existing?.date) delete e.legacyMonth
-  const entries=existing?data.entries.map(item=>item.id===e.id?e:item):[...data.entries,e]
+  let pending
+  try{pending=scheduleEntries(e,f.get('repeat')??'unico',Number(f.get('repeat-count')),today(),()=>crypto.randomUUID())}
+  catch(error){toast(error.message,true);return}
+  const entries=existing?data.entries.map(item=>item.id===e.id?e:item):[...data.entries,...pending]
   if(!commit({...data,entries})) return
   person='all'
+  accountFilter=''
+  statusFilter=''
   period=periodOf(e)
   dialog.close()
   render()
-  toast('Lançamento salvo.')
+  toast(pending.length>1?pending.length+' lançamentos salvos.':'Lançamento salvo.')
 }
 function processBudget(form){
   const f=new FormData(form), category=f.get('existing')||f.get('category'), month=f.get('month'), cents=parseAmount(f.get('amount'))
@@ -386,6 +508,75 @@ function processBudget(form){
   render()
   toast('Orçamento salvo.')
 }
+function connectBankForm(){
+  modal('Vincular conta','<form id="bank-connect-form" class="dialog-body">'+
+    hint('Selecione MeuPluggy na próxima janela e escolha o banco que deseja vincular. Cada autorização vale para um banco.')+
+    '<label class="field">Identificar lançamentos de<input name="person" required maxlength="80" value="'+escape(household)+'"></label>'+
+    '<div class="actions">'+(features.bankCount
+      ?'<button type="submit" value="general" class="btn">Outros conectores</button><button type="submit" value="meu-pluggy" class="btn primary">Abrir MeuPluggy</button>'
+      :'<button type="submit" value="general" class="btn primary">Abrir Pluggy Connect</button>')+'</div></form>')
+}
+
+async function openBankWidget(form,submitter){
+  if(bankWidgetOpening) return
+  const person=String(new FormData(form).get('person')??'').trim()
+  if(!person){toast('Informe a pessoa que usará esta conexão.',true);return}
+  bankWidgetOpening=true
+  const button=submitter??form.querySelector('button.primary')
+  const mode=button.value
+  const label=button.textContent
+  button.disabled=true
+  button.textContent='Abrindo Pluggy Connect…'
+  try {
+    const [{PluggyConnect},authorization]=await Promise.all([
+      import('/pluggy-widget.js'),api('/api/connect-token',putJson('POST',{mode}))
+    ])
+    const saved=new Set()
+    const widget=new PluggyConnect({
+      connectToken:authorization.accessToken,
+      connectorIds:authorization.connectorIds,
+      includeSandbox:false,
+      ...(mode==='meu-pluggy'&&authorization.connectorIds.length===1?{selectedConnectorId:authorization.connectorIds[0]}:{}),
+      language:'pt',
+      products:['ACCOUNTS','TRANSACTIONS','CREDIT_CARDS'],
+      onClose:()=>{bankWidgetOpening=false},
+      onError:error=>{
+        const code=error?.code??error?.codeDescription
+        const messages={
+          CONNECT_EMBED_ORIGIN_NOT_ALLOWED:'Autorize o endereço deste Site nos domínios do Pluggy Connect.',
+          ITEM_USER_ALREADY_EXISTS:'Esse banco já aparece no cadastro da Pluggy. Volte ao MeuPluggy e selecione outro banco.'
+        }
+        const message=Object.hasOwn(messages,code)?messages[code]:
+          'A Pluggy não concluiu a autorização. Confira os bancos em Connected Items no painel da Pluggy.'
+        toast(message,true)
+      },
+      onSuccess:async result=>{
+        const id=result?.item?.id
+        if(!id || saved.has(id)) return
+        saved.add(id)
+        try {
+          const connection=await api('/api/bank/connections',putJson('POST',{itemId:id,person,mode}))
+          features={...features,bank:true,bankCount:connection.count}
+          render()
+          toast('Conexão salva. Escolha o período para buscar os lançamentos.')
+        }catch(error){
+          saved.delete(id)
+          toast(error.message,true)
+        }
+      }
+    })
+    if(dialog.open) dialog.close()
+    await widget.init()
+  } catch(error) {
+    bankWidgetOpening=false
+    if(button.isConnected){
+      button.disabled=false
+      button.textContent=label
+    }
+    toast(error?.status?error.message:'Não foi possível abrir o Pluggy Connect. Tente novamente.',true)
+  }
+}
+
 async function onClick(event){
   const button=event.target.closest('button')
   if(!button)return
@@ -405,6 +596,7 @@ async function onClick(event){
     case 'install':install();break
     case 'settings':settings();break
     case 'excel':openExcel();break
+    case 'connect-bank':connectBankForm();break
     case 'download-workbook':
       if(imported){
         try{
@@ -422,7 +614,7 @@ async function onClick(event){
         {...e,date:year+'-'+String(e.legacyMonth).padStart(2,'0')+'-01'}:e)}
       const result=mergeEntries(base,records.entries)
       if(!commit({...base,entries:result.entries}))break
-      period='all';person='all';query=''
+      period='all';person='all';accountFilter='';statusFilter='';query=''
       dialog.close();goto('entries')
       toast(result.added?result.added+' lançamento(s) importado(s).':'O arquivo não contém novos lançamentos.')
       break
@@ -441,7 +633,7 @@ async function onClick(event){
         dialog.close();render();toast('Limite removido.')
       }
       break
-    case 'backup':saveFile(JSON.stringify(data,null,2),'Casa_Em_Dia_'+today()+'.json','application/json');break
+    case 'backup':showBackupForm();break
     case 'restore':showRestorer();break
     case 'enable-sync':
     case 'sync-now':
@@ -458,7 +650,7 @@ async function onClick(event){
       break
     case 'use-cloud':
       modal('Usar versão sincronizada?','<div class="dialog-body">'+hint('A versão da nuvem substituirá a cópia deste aparelho.')+
-        '<div class="actions">'+action('backup','Baixar backup')+action('really-use-cloud','Carregar versão da nuvem','','primary')+'</div></div>')
+        '<div class="actions">'+action('backup','Baixar backup protegido')+action('really-use-cloud','Carregar versão da nuvem','','primary')+'</div></div>')
       break
     case 'really-use-cloud':
       button.disabled=true
@@ -472,11 +664,14 @@ async function onClick(event){
   }
 }
 document.addEventListener('click',onClick)
+dialog.addEventListener('close',()=>{protectedSnapshot=null})
 document.addEventListener('submit',async event=>{
   event.preventDefault()
   const form=event.target
   if(form.id==='entry-form')processEntry(form)
+  if(form.id==='protect-backup-form'||form.id==='open-backup-form')await submitBackup(form)
   if(form.id==='budget-form')processBudget(form)
+  if(form.id==='bank-connect-form')await openBankWidget(form,event.submitter)
   if(form.id==='bank-form'){
     const b=form.querySelector('button')
     const f=new FormData(form)
@@ -487,7 +682,7 @@ document.addEventListener('submit',async event=>{
       if((merged.added||merged.updated)&&!commit({...data,entries:merged.entries})) return
       const status=[merged.added+' novo(s), '+merged.updated+' atualizado(s).',
         result.pending.length?'Conexões pendentes: '+result.pending.join(', ')+'.':'',result.currencies?'Outras moedas foram ignoradas.':''].filter(Boolean).join(' ')
-      if(merged.added||merged.updated) {period='all';person='all';goto('entries')}
+      if(merged.added||merged.updated) {period='all';person='all';accountFilter='';statusFilter='';goto('entries')}
       toast(status)
     }catch(e){toast(e.message,true)}
     finally{if(form.isConnected){b.disabled=false;b.innerHTML=icon('download')+'Buscar lançamentos'}}
@@ -497,6 +692,10 @@ document.addEventListener('change',async event=>{
   const e=event.target
   if(e.id==='period'){period=e.value;pageNumber=1;render()}
   if(e.id==='person'){person=e.value;pageNumber=1;render()}
+  if(e.id==='account-filter'){accountFilter=e.value;pageNumber=1;render()}
+  if(e.id==='status-filter'){statusFilter=e.value;pageNumber=1;render()}
+  if(e.form?.id==='entry-form'&&e.name==='repeat')adjustEntryForm(e.form)
+  if(e.form?.id==='entry-form'&&e.name==='preset')applyEntryPreset(e.form,e.value)
   if(e.id==='budget-month'&&e.value){budgetMonth=e.value;render()}
   if(e.id==='excel-file'&&e.files[0]){
     const file=e.files[0]
@@ -514,16 +713,12 @@ document.addEventListener('change',async event=>{
   }
   if(e.id==='restore-file'&&e.files[0]){
     try{
-      if(e.files[0].size>4_000_000)throw new Error('O backup precisa ter até 4 MB.')
+      if(e.files[0].size>maxBackupBytes)throw new Error('O arquivo de backup precisa ter até 14 MB.')
       const restored=JSON.parse(await e.files[0].text())
-      if(!validState(restored))throw new Error('O arquivo não é um backup válido do Casa em Dia.')
-      const merged=mergeEntries(data,restored.entries)
-      const budgets=new Map(restored.budgets.map(b=>[b.month+'|'+b.category,b]))
-      for(const b of data.budgets)budgets.set(b.month+'|'+b.category,b)
-      if(commit({...data,entries:merged.entries,budgets:[...budgets.values()],people:distinct([...data.people,...restored.people])})){
-        period='all';dialog.close();render();toast('Backup mesclado com os dados deste aparelho.')
-      }
-    }catch(error){toast(error.message,true)}
+      if(!e.isConnected)return
+      if(isProtectedBackup(restored))showUnlockForm(restored)
+      else restoreData(restored)
+    }catch(error){if(e.isConnected)toast(error.message,true)}
   }
 })
 document.addEventListener('input',event=>{
@@ -540,5 +735,5 @@ document.addEventListener('input',event=>{
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event})
 window.addEventListener('online',()=>{if(sync)pullSync().catch(()=>{})})
 window.addEventListener('focus',()=>{if(sync&&features.sync&&!syncPending)pullSync().catch(()=>{})})
-if('serviceWorker' in navigator)navigator.serviceWorker.register(githubPages?'./sw.js':'/sw.js').catch(()=>{})
+if('serviceWorker' in navigator)navigator.serviceWorker.register(pagesMode?'./sw.js':'/sw.js').catch(()=>{})
 init()
