@@ -138,7 +138,7 @@ export default {
     const asset=getAsset(url.pathname)
     if(!asset) return new Response('Página indisponível',{status:404,headers})
     return new Response(request.method==='HEAD'?null:asset.data,{headers:{
-      ...headers,...(url.pathname==='/'?{'Referrer-Policy':'strict-origin'}:{}),'Content-Type':asset.type,'Cache-Control':'private, no-cache',...(url.pathname==='/sw.js'?{'Service-Worker-Allowed':'/'}:{}),...(url.pathname.endsWith('.zip')?{'Content-Disposition':'attachment; filename="Casa_Em_Dia_Codigo.zip"'}:{})
+      ...headers,'Content-Type':asset.type,'Cache-Control':'private, no-cache',...(url.pathname==='/sw.js'?{'Service-Worker-Allowed':'/'}:{}),...(url.pathname.endsWith('.zip')?{'Content-Disposition':'attachment; filename="Casa_Em_Dia_Codigo.zip"'}:{})
     }})
   }
 }

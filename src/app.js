@@ -475,7 +475,7 @@ function importsPage(){
     '<p>Vincule contas para importar seus lançamentos de bancos e cartões.</p>'+
     bankNoticeText(features.bankNotice)+
     pluggyBody+
-    '<details><summary>Como vincular contas</summary><p class="hint">Configure PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET em Settings → Secrets, autorize este endereço nos domínios permitidos do Pluggy Connect e escolha MeuPluggy na janela da Pluggy.</p><p class="hint"><a href="https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article></div>'
+    '<details><summary>Como vincular contas</summary><p class="hint">Endereço atual deste navegador: '+escape(location.origin)+'. Cadastre esse endereço exato em Domínios permitidos do Connect na Pluggy (se abrir pela prévia embutida do AI Studio, abra o link publicado em uma aba própria).</p><p class="hint"><a href="https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article></div>'
 }
 function render(){
   const names={dashboard:['Visão geral','Acompanhe o orçamento e os gastos da sua família.'],entries:['Lançamentos','Consulte e atualize as movimentações.'],budgets:['Orçamentos','Defina limites mensais de gasto.'],imports:['Importações','Adicione o histórico do Excel ou consulte extratos de cartão.']}
@@ -858,7 +858,7 @@ async function openBankWidget(form,submitter){
       onError:error=>{
         const code=error?.code??error?.codeDescription
         const messages={
-          CONNECT_EMBED_ORIGIN_NOT_ALLOWED:'Autorize o endereço deste Site nos domínios do Pluggy Connect.',
+          CONNECT_EMBED_ORIGIN_NOT_ALLOWED:'Autorize '+location.origin+' nos domínios permitidos do Pluggy Connect (e abra o link publicado fora da prévia embutida).',
           ITEM_USER_ALREADY_EXISTS:'Esse banco já aparece no cadastro da Pluggy. Volte ao MeuPluggy e selecione outro banco.'
         }
         const message=Object.hasOwn(messages,code)?messages[code]:
