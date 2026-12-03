@@ -47,9 +47,10 @@ async function rememberNotice(bucket,{itemId,eventId,event},receivedAt) {
 }
 
 export async function latestBankNotice(env,items) {
-  if(!env.BUCKET || !secretFormat.test(env.PLUGGY_WEBHOOK_SECRET??'') || !items.length) return null
+  const store=env.WEBHOOK_STORE||env.BUCKET
+  if(!store || !secretFormat.test(env.PLUGGY_WEBHOOK_SECRET??'') || !items.length) return null
   const notices=await Promise.all(items.map(async item=>{
-    const object=await env.BUCKET.get(noticeKey(item.id))
+    const object=await store.get(noticeKey(item.id))
     return object?{...await object.json(),person:item.person}:null
   }))
   const latest=notices.filter(Boolean).sort((a,b)=>b.receivedAt.localeCompare(a.receivedAt))[0]
@@ -58,7 +59,8 @@ export async function latestBankNotice(env,items) {
 
 export async function receivePluggyWebhook(request,env) {
   if(request.method!=='POST') return reply(405,{error:'Use POST para enviar notificações.'})
-  if(!env.BUCKET || !env.PLUGGY_CLIENT_ID || !secretFormat.test(env.PLUGGY_WEBHOOK_SECRET??'')) {
+  const store=env.WEBHOOK_STORE||env.BUCKET
+  if(!store || !env.PLUGGY_CLIENT_ID || !secretFormat.test(env.PLUGGY_WEBHOOK_SECRET??'')) {
     return reply(503,{error:'Webhook da Pluggy indisponível.'})
   }
   const receivedAt=new Date().toISOString()
@@ -84,7 +86,7 @@ export async function receivePluggyWebhook(request,env) {
   let timeout
   try {
     const saved=await Promise.race([
-      rememberNotice(env.BUCKET,data,receivedAt),
+      rememberNotice(store,data,receivedAt),
       new Promise(resolve=>{timeout=setTimeout(()=>resolve(false),3_500)})
     ])
     if(saved) return reply(200,{received:true})

@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "Household": {
+      "title": "Household",
+      "description": "Root owner household document for Casa em Dia single-owner cloud sync.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authorized household owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified lowercase email of the authorized owner."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Schema version (always 1)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when household was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest household metadata update."
+        }
+      },
+      "required": ["ownerUid", "ownerEmail", "version", "createdAt", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Registered family member responsible for purchases under the owner's single account.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the family member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when member was registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when member was last updated."
+        }
+      },
+      "required": ["ownerUid", "name", "createdAt", "updatedAt"]
+    },
+    "FinancialEntry": {
+      "title": "FinancialEntry",
+      "description": "Single income, expense, transfer, refund, installment, or card summary entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household owner."
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350,
+          "description": "Original application-level entry identifier (manual:, excel:, extrato:, banco:)."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250,
+          "description": "Entry description."
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$",
+          "description": "ISO date YYYY-MM-DD or empty string for legacy undated card summaries."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250,
+          "description": "Expense or income category."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["receita", "despesa", "transferencia", "estorno"],
+          "description": "Transaction type."
+        },
+        "person": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250,
+          "description": "Family member responsible for the entry."
+        },
+        "account": {
+          "type": "string",
+          "maxLength": 250,
+          "description": "Card or bank account name."
+        },
+        "cents": {
+          "type": "integer",
+          "description": "Positive integer amount in BRL cents (1 to 10000000000)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "excel", "banco", "demo"],
+          "description": "Origin of the record."
+        },
+        "payment": {
+          "type": "string",
+          "enum": ["", "cartao", "debito", "dinheiro", "pix", "boleto", "outro"],
+          "description": "Optional payment method."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["realizado", "previsto"],
+          "description": "Realized or planned status."
+        },
+        "legacyMonth": {
+          "type": "integer",
+          "description": "Optional month number 1-12 for undated legacy card summaries."
+        },
+        "schedule": {
+          "type": "object",
+          "description": "Optional installment or recurring series metadata."
+        },
+        "matchedIds": {
+          "type": "array",
+          "description": "Optional paired entry IDs from deduplication (max 2)."
+        },
+        "reconciliation": {
+          "type": "object",
+          "description": "Optional invoice reconciliation range linking a card summary to statement items."
+        },
+        "overrides": {
+          "type": "object",
+          "description": "Optional user edits preserved over bank imports."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was updated."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "entryId",
+        "description",
+        "date",
+        "category",
+        "type",
+        "person",
+        "account",
+        "cents",
+        "source",
+        "payment",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyBudget": {
+      "title": "MonthlyBudget",
+      "description": "Monthly spending limit for a category.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household owner."
+        },
+        "month": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+          "description": "Budget month in YYYY-MM format."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250,
+          "description": "Category name."
+        },
+        "cents": {
+          "type": "integer",
+          "description": "Positive integer monthly limit in BRL cents."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when budget was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when budget was updated."
+        }
+      },
+      "required": ["ownerUid", "month", "category", "cents", "createdAt", "updatedAt"]
+    },
+    "RemovedTombstone": {
+      "title": "RemovedTombstone",
+      "description": "Tombstone recording a deleted entry ID so re-imports do not restore deleted entries.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household owner."
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350,
+          "description": "Deleted entry identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when deletion tombstone was recorded."
+        }
+      },
+      "required": ["ownerUid", "entryId", "createdAt"]
+    },
+    "BankConnection": {
+      "title": "BankConnection",
+      "description": "Linked Pluggy Open Finance item associated with a responsible person under the owner's household.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household owner."
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36,
+          "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$",
+          "description": "Pluggy Item UUID verified server-side against the owner's clientUserId."
+        },
+        "person": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Responsible person label assigned to transactions imported from this connection."
+        },
+        "connectorName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional display name of the connected bank or Pluggy connector."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when connection was linked."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when connection metadata was last updated."
+        }
+      },
+      "required": ["ownerUid", "itemId", "person", "connectorName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/households/{ownerUid}": {
+      "schema": { "$ref": "#/entities/Household" },
+      "description": "Owner household root document acting as the master gate for all financial subcollections."
+    },
+    "/households/{ownerUid}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Family members registered under the owner's single account."
+    },
+    "/households/{ownerUid}/entries/{entryDocId}": {
+      "schema": { "$ref": "#/entities/FinancialEntry" },
+      "description": "Individual financial entries, installments, card summaries, and card statement items."
+    },
+    "/households/{ownerUid}/budgets/{budgetDocId}": {
+      "schema": { "$ref": "#/entities/MonthlyBudget" },
+      "description": "Monthly spending budgets per category."
+    },
+    "/households/{ownerUid}/removed/{removedDocId}": {
+      "schema": { "$ref": "#/entities/RemovedTombstone" },
+      "description": "Tombstones of deleted entry IDs to prevent duplicate re-imports."
+    },
+    "/households/{ownerUid}/bankConnections/{connectionDocId}": {
+      "schema": { "$ref": "#/entities/BankConnection" },
+      "description": "Linked Pluggy Open Finance connections persisted across PC and mobile."
+    }
+  }
+}

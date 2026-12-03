@@ -68,14 +68,20 @@ async function itemBankAccounts(apiKey,itemId) {
   return payload.results
 }
 
-export async function bankImport(env, items, from, to) {
+export async function bankImport(env, items, from, to, ownerKey = '') {
   const apiKey=await getApiKey(env)
+  const expectedReference=ownerKey?await userReference(ownerKey):''
   const result=new Map()
   const pending=[]
   const seenBankAccounts=new Map()
   let currencies=0, calls=0
   for(const item of items) {
     const details=await pluggy('/items/'+item.id,apiKey)
+    if(!item.fromEnv){
+      if(!expectedReference || details?.id!==item.id || details.clientUserId!==expectedReference || !eligibleConnector(details.connector)){
+        throw new BankError('Esta conexão não está vinculada à sua conta do Casa em Dia.',403)
+      }
+    }
     if(details.consentExpiresAt && Date.parse(details.consentExpiresAt)<Date.now()) {
       pending.push(item.person+' · consentimento expirado')
       continue
@@ -134,19 +140,38 @@ export async function bankImport(env, items, from, to) {
 export const bankAvailable=env=>Boolean(env.PLUGGY_CLIENT_ID && env.PLUGGY_CLIENT_SECRET)
 const connectionKey=ownerKey=>ownerKey+'/pluggy-connections-v1.json'
 const writeOptions=previous=>({onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}})
+const memoryRateSlots=new Map()
 
 async function userReference(ownerKey) {
   const input=new TextEncoder().encode('casa-em-dia/pluggy/v1/'+ownerKey)
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',input)),byte=>byte.toString(16).padStart(2,'0')).join('')
 }
 
-export async function bankItems(env,ownerKey) {
+export function sanitizeClientItems(rawItems) {
+  if(!Array.isArray(rawItems)) return []
+  const cleaned=[]
+  const seen=new Set()
+  for(const item of rawItems){
+    if(!item || typeof item.id!=='string' || !uuid.test(item.id)) continue
+    const person=typeof item.person==='string'?item.person.trim():''
+    if(!person || person.length>80) continue
+    if(seen.has(item.id)) continue
+    seen.add(item.id)
+    cleaned.push({id:item.id,person,fromEnv:false})
+    if(cleaned.length>=12) break
+  }
+  return cleaned
+}
+
+export async function bankItems(env,ownerKey,clientItems=[]) {
   if(!bankAvailable(env)) return []
-  const configured=configuredItems(env)
+  const configured=configuredItems(env).map(item=>({...item,fromEnv:true}))
   const stored=env.BUCKET && await env.BUCKET.get(connectionKey(ownerKey))
-  const linked=stored?await stored.json():[]
+  const linked=(stored?await stored.json():[]).map(item=>({...item,fromEnv:false}))
+  const fromClient=sanitizeClientItems(clientItems)
   const items=new Map(configured.map(item=>[item.id,item]))
-  for(const item of linked) items.set(item.id,item)
+  for(const item of linked) if(!items.has(item.id)) items.set(item.id,item)
+  for(const item of fromClient) if(!items.has(item.id)) items.set(item.id,item)
   return [...items.values()].slice(0,12)
 }
 
@@ -159,15 +184,20 @@ function eligibleConnector(connector) {
 }
 
 async function consumeTokenSlot(bucket,ownerKey) {
-  const key=ownerKey+'/pluggy-connect-rate-v1'
   const slot=String(Math.floor(Date.now()/15_000))
+  if(!bucket){
+    if(memoryRateSlots.get(ownerKey)===slot) return false
+    memoryRateSlots.set(ownerKey,slot)
+    return true
+  }
+  const key=ownerKey+'/pluggy-connect-rate-v1'
   const previous=await bucket.get(key)
   if(previous&&await previous.text()===slot) return false
   return Boolean(await bucket.put(key,slot,writeOptions(previous)))
 }
 
 export async function createConnectToken(env,ownerKey,mode) {
-  if(!bankAvailable(env)||!env.BUCKET) throw new BankError('Configure os segredos da Pluggy para vincular uma conta.',503)
+  if(!bankAvailable(env)) throw new BankError('Configure os segredos da Pluggy para vincular uma conta.',503)
   if(!await consumeTokenSlot(env.BUCKET,ownerKey)) throw new BankError('Aguarde alguns segundos antes de abrir uma nova conexão.',429)
   const apiKey=await getApiKey(env)
   const meuPluggy=mode==='meu-pluggy'
@@ -190,7 +220,7 @@ export async function createConnectToken(env,ownerKey,mode) {
 }
 
 export async function saveConnection(env,ownerKey,body) {
-  if(!bankAvailable(env)||!env.BUCKET) throw new BankError('Conexões da Pluggy estão indisponíveis.',503)
+  if(!bankAvailable(env)) throw new BankError('Conexões da Pluggy estão indisponíveis.',503)
   const id=body?.itemId, person=typeof body?.person==='string'?body.person.trim():''
   if(typeof id!=='string'||!uuid.test(id)||!person||person.length>80) throw new BankError('Identificador de conexão ou pessoa inválido.',400)
   const apiKey=await getApiKey(env)
@@ -199,7 +229,7 @@ export async function saveConnection(env,ownerKey,body) {
   if(details?.id!==id||details.clientUserId!==reference||!eligibleConnector(details.connector)) {
     throw new BankError('Esta conexão não está vinculada à sua conta do Casa em Dia.',403)
   }
-  const key=connectionKey(ownerKey)
+  const connectorName=String(details.connector?.name??'').trim().slice(0,120)
   const accountKeys=new Map()
   function identities(itemId) {
     if(!accountKeys.has(itemId)){
@@ -207,11 +237,32 @@ export async function saveConnection(env,ownerKey,body) {
     }
     return accountKeys.get(itemId)
   }
+  const configured=configuredItems(env)
+  if(!env.BUCKET){
+    const clientExistingIds=Array.isArray(body?.existingItemIds)
+      ? body.existingItemIds.filter(itemId=>typeof itemId==='string'&&uuid.test(itemId)&&itemId!==id).slice(0,12)
+      : []
+    const otherIds=[...new Set([...configured.map(item=>item.id),...clientExistingIds])].filter(itemId=>itemId!==id)
+    const count=otherIds.length+1
+    if(count>12) {
+      throw new BankError('O aplicativo aceita até 12 conexões.',409)
+    }
+    if(body.mode==='meu-pluggy'&&otherIds.length>0&&!configured.some(item=>item.id===id)&&!clientExistingIds.includes(id)){
+      const incoming=new Set(await identities(id))
+      if(incoming.size){
+        const existing=await Promise.all(otherIds.map(identities))
+        if(existing.some(numbers=>numbers.some(number=>incoming.has(number)))){
+          throw new BankError('Já existe uma conexão para essa conta. Selecione o outro banco no MeuPluggy.',409)
+        }
+      }
+    }
+    return {saved:true,count,connection:{id,person,connectorName}}
+  }
+  const key=connectionKey(ownerKey)
   for(let attempt=0;attempt<3;attempt++){
     const previous=await env.BUCKET.get(key)
     const links=previous?await previous.json():[]
     const remaining=links.filter(item=>item.id!==id)
-    const configured=configuredItems(env)
     const otherIds=[...new Set([...configured,...remaining].map(item=>item.id))].filter(itemId=>itemId!==id)
     const count=otherIds.length+1
     if(count>12) {
@@ -227,7 +278,7 @@ export async function saveConnection(env,ownerKey,body) {
       }
     }
     const saved=await env.BUCKET.put(key,JSON.stringify([...remaining,{id,person}]),writeOptions(previous))
-    if(saved) return {saved:true,count}
+    if(saved) return {saved:true,count,connection:{id,person,connectorName}}
   }
   throw new BankError('A lista de conexões mudou. Tente salvar novamente.',409)
 }

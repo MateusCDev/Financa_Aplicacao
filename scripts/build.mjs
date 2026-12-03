@@ -11,10 +11,9 @@ const staticFiles={
   '/icon-512.png':['icon-512.png','image/png'],
   '/sw.js':['sw.js','application/javascript; charset=utf-8']
 }
-const preview=process.argv.includes('--preview')
 async function readBuildMetadata(path){
   try{return await readFile(path)}
-  catch(error){if(!preview||error.code!=='ENOENT') throw error}
+  catch(error){if(error.code!=='ENOENT') throw error}
 }
 
 await mkdir('dist/server',{recursive:true})

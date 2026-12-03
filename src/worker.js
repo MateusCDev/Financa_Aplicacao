@@ -3,31 +3,76 @@ import { empty, validState } from './model.js'
 import { readRequestBytes } from './request-body.js'
 import { latestBankNotice, receivePluggyWebhook } from './pluggy-webhook.js'
 import { BankError, bankAvailable, bankItems, bankImport, createConnectToken, saveConnection } from './pluggy.js'
+import { verifyFirebaseOwnerToken } from './firebase-auth-server.js'
 const maxDataBytes=4_000_000
+const defaultOwnerEmail='mateus.cesararaujo@gmail.com'
 const headers={
   'X-Content-Type-Options':'nosniff',
-  'Referrer-Policy':'no-referrer',
+  'Referrer-Policy':'strict-origin-when-cross-origin',
   'Permissions-Policy':'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self' https://connect.pluggy.ai; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
+  'Cross-Origin-Opener-Policy':'same-origin-allow-popups',
+  'Content-Security-Policy':"default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; frame-src 'self' https://connect.pluggy.ai https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://www.google.com; img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.googleusercontent.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://*.google.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com wss://*.firebaseio.com wss://*.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'self'"
 }
 const json=(data,status=200)=>Response.json(data,{status,headers:{...headers,'Cache-Control':'private, no-store'}})
 async function readBody(request, limit=maxDataBytes) {
   const bytes=await readRequestBytes(request,limit)
   return JSON.parse(new TextDecoder().decode(bytes))
 }
+function configuredOwnerEmail(env) {
+  const secretEmail=typeof env.CASA_GOOGLE_OWNER_EMAIL==='string'?env.CASA_GOOGLE_OWNER_EMAIL.trim().replace(/^['"]|['"]$/g,'').trim().toLowerCase():''
+  return {ownerEmail:secretEmail||defaultOwnerEmail,ownerEmailConfigured:!!secretEmail}
+}
+async function resolveAuthenticatedUser(request, env, ownerEmail) {
+  const authHeader=request.headers.get('Authorization')||''
+  if(authHeader.startsWith('Bearer ')){
+    const token=authHeader.slice(7).trim()
+    const verified=await verifyFirebaseOwnerToken(token,ownerEmail)
+    if(verified) return verified.uid
+    return null
+  }
+  if(env.BUCKET){
+    return request.headers.get('oai-authenticated-user-id')||null
+  }
+  return null
+}
 async function api(request, url, env) {
-  const user=request.headers.get('oai-authenticated-user-id')
-  if(!user) return json({error:'Entre na sua conta para acessar a sincronização.'},401)
   const {pathname}=url
-  const ownerKey='owners/'+encodeURIComponent(user)
   const method=request.method
   if(!['GET','PUT','POST'].includes(method)) return json({error:'Método indisponível.'},405)
   if(method!=='GET' && request.headers.get('Origin')!==url.origin) return json({error:'Origem inválida.'},403)
+  const {ownerEmail,ownerEmailConfigured}=configuredOwnerEmail(env)
+  const user=await resolveAuthenticatedUser(request,env,ownerEmail)
   if(pathname==='/api/status' && method==='GET') {
+    const pluggyReady=bankAvailable(env)
+    if(!user){
+      return json({
+        sync:false,
+        firebase:true,
+        ownerEmail,
+        ownerEmailConfigured,
+        bankAvailable:pluggyReady,
+        bank:false,
+        bankCount:0,
+        bankConnect:false
+      })
+    }
+    const ownerKey='owners/'+encodeURIComponent(user)
     const items=await bankItems(env,ownerKey)
     const bankNotice=await latestBankNotice(env,items).catch(()=>null)
-    return json({sync:!!env.BUCKET,bank:items.length>0,bankCount:items.length,bankConnect:bankAvailable(env)&&!!env.BUCKET,...(bankNotice?{bankNotice}:{})})
+    return json({
+      sync:!!env.BUCKET,
+      firebase:true,
+      ownerEmail,
+      ownerEmailConfigured,
+      bankAvailable:pluggyReady,
+      bank:items.length>0,
+      bankCount:items.length,
+      bankConnect:pluggyReady,
+      ...(bankNotice?{bankNotice}:{})
+    })
   }
+  if(!user) return json({error:'Entre com sua conta Google autorizada em Dispositivos e backup para usar este recurso.'},401)
+  const ownerKey='owners/'+encodeURIComponent(user)
   if(pathname==='/api/connect-token' && method==='POST') {
     const contentType=request.headers.get('Content-Type')
     let mode
@@ -38,7 +83,7 @@ async function api(request, url, env) {
   }
   if(pathname==='/api/bank/connections' && method==='POST') {
     let body
-    try{body=await readBody(request,2_048)}catch{return json({error:'Conexão inválida.'},400)}
+    try{body=await readBody(request,8_192)}catch{return json({error:'Conexão inválida.'},400)}
     return json(await saveConnection(env,ownerKey,body))
   }
   if(pathname==='/api/state') {
@@ -61,15 +106,15 @@ async function api(request, url, env) {
     }
   }
   if(pathname==='/api/bank/import'&&method==='POST') {
-    const items=await bankItems(env,ownerKey)
+    let body
+    try{body=await readBody(request,16_384)}catch{return json({error:'Período inválido.'},400)}
+    const {from,to,items:clientItems}=body??{}
+    const items=await bankItems(env,ownerKey,clientItems)
     if(!items.length) return json({error:'Vincule pelo menos uma conta na Pluggy antes de importar.'},503)
-    let period
-    try{period=await readBody(request)}catch{return json({error:'Período inválido.'},400)}
-    const {from,to}=period??{}
     const yyyyMmDd=/^\d{4}-\d{2}-\d{2}$/
     if(!yyyyMmDd.test(from) || !yyyyMmDd.test(to) || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) ||
       from>to || Date.parse(to)-Date.parse(from)>370*86_400_000) return json({error:'Use um intervalo de até 12 meses.'},400)
-    return json(await bankImport(env,items,from,to))
+    return json(await bankImport(env,items,from,to,ownerKey))
   }
   return json({error:'Página indisponível.'},404)
 }

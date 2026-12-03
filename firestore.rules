@@ -1,8 +1,312 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Single authorized owner gate matching CASA_GOOGLE_OWNER_EMAIL (verified Google email)
+    function isAuthorizedOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'mateus.cesararaujo@gmail.com';
+    }
+
+    function isOwnerPath(ownerUid) {
+      return isAuthorizedOwner() && request.auth.uid == ownerUid;
+    }
+
+    function hasHouseholdParent(ownerUid) {
+      return exists(/databases/$(database)/documents/households/$(ownerUid))
+        && get(/databases/$(database)/documents/households/$(ownerUid)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() <= 10 && val.matches('^(|\\d{4}-\\d{2}-\\d{2})$');
+    }
+
+    function isValidMonthString(val) {
+      return val is string && val.size() == 7 && val.matches('^\\d{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidUuid(val) {
+      return val is string
+        && val.size() == 36
+        && val.matches('^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$');
+    }
+
+    // --- Entity Validation Blueprints (Anti-Update-Gap) ---
+    function isValidHousehold(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'ownerEmail', 'version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'ownerEmail', 'version', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254
+        && data.ownerEmail.lower() == request.auth.token.email.lower()
+        && data.version is int && data.version == 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(schedule) {
+      return schedule is map
+        && schedule.keys().hasAll(['kind', 'index', 'count'])
+        && schedule.keys().hasOnly(['kind', 'index', 'count'])
+        && schedule.kind is string && schedule.kind in ['parcelado', 'mensal']
+        && schedule.index is int && schedule.count is int
+        && schedule.count >= 2 && schedule.count <= 60
+        && schedule.index >= 1 && schedule.index <= schedule.count;
+    }
+
+    function isValidReconciliation(rec) {
+      return rec is map
+        && rec.keys().hasAll(['account', 'person', 'from', 'to'])
+        && rec.keys().hasOnly(['account', 'person', 'from', 'to'])
+        && rec.account is string && rec.account.size() >= 1 && rec.account.size() <= 250
+        && rec.person is string && rec.person.size() >= 1 && rec.person.size() <= 250
+        && rec.from is string && rec.from.size() == 10 && rec.from.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && rec.to is string && rec.to.size() == 10 && rec.to.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && rec.from <= rec.to;
+    }
+
+    function isValidMatchedIds(listVal) {
+      return listVal is list
+        && listVal.size() <= 2
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 350))
+        && (listVal.size() < 2 || (listVal[1] is string && listVal[1].size() >= 1 && listVal[1].size() <= 350));
+    }
+
+    function isValidOverrides(ov) {
+      return ov is map
+        && ov.keys().hasOnly(['description', 'date', 'category', 'type', 'person', 'account', 'cents', 'payment', 'status'])
+        && (!('description' in ov) || (ov.description is string && ov.description.size() >= 1 && ov.description.size() <= 250))
+        && (!('date' in ov) || isValidDateString(ov.date))
+        && (!('category' in ov) || (ov.category is string && ov.category.size() >= 1 && ov.category.size() <= 250))
+        && (!('type' in ov) || (ov.type is string && ov.type in ['receita', 'despesa', 'transferencia', 'estorno']))
+        && (!('person' in ov) || (ov.person is string && ov.person.size() >= 1 && ov.person.size() <= 250))
+        && (!('account' in ov) || (ov.account is string && ov.account.size() <= 250))
+        && (!('cents' in ov) || (ov.cents is int && ov.cents >= 1 && ov.cents <= 10000000000))
+        && (!('payment' in ov) || (ov.payment is string && ov.payment in ['', 'cartao', 'debito', 'dinheiro', 'pix', 'boleto', 'outro']))
+        && (!('status' in ov) || (ov.status is string && ov.status in ['realizado', 'previsto']));
+    }
+
+    function isValidEntry(data, ownerUid) {
+      return data.keys().hasAll([
+          'ownerUid', 'entryId', 'description', 'date', 'category', 'type',
+          'person', 'account', 'cents', 'source', 'payment', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'entryId', 'description', 'date', 'category', 'type',
+          'person', 'account', 'cents', 'source', 'payment', 'status',
+          'legacyMonth', 'schedule', 'matchedIds', 'reconciliation', 'overrides',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && data.entryId is string && data.entryId.size() >= 1 && data.entryId.size() <= 350
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 250
+        && isValidDateString(data.date)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 250
+        && data.type is string && data.type in ['receita', 'despesa', 'transferencia', 'estorno']
+        && data.person is string && data.person.size() >= 1 && data.person.size() <= 250
+        && data.account is string && data.account.size() <= 250
+        && data.cents is int && data.cents >= 1 && data.cents <= 10000000000
+        && data.source is string && data.source in ['manual', 'excel', 'banco', 'demo']
+        && data.payment is string && data.payment in ['', 'cartao', 'debito', 'dinheiro', 'pix', 'boleto', 'outro']
+        && data.status is string && data.status in ['realizado', 'previsto']
+        && (!('legacyMonth' in data) || (data.legacyMonth is int && data.legacyMonth >= 1 && data.legacyMonth <= 12))
+        && (!('schedule' in data) || isValidSchedule(data.schedule))
+        && (!('matchedIds' in data) || isValidMatchedIds(data.matchedIds))
+        && (!('reconciliation' in data) || (data.source == 'excel' && data.entryId.matches('^excel:cartao:.*') && isValidReconciliation(data.reconciliation)))
+        && (!('overrides' in data) || isValidOverrides(data.overrides))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBudget(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'month', 'category', 'cents', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'month', 'category', 'cents', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && isValidMonthString(data.month)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 250
+        && data.cents is int && data.cents >= 1 && data.cents <= 10000000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRemoved(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'entryId', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'entryId', 'createdAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && data.entryId is string && data.entryId.size() >= 1 && data.entryId.size() <= 350
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBankConnection(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'itemId', 'person', 'connectorName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'itemId', 'person', 'connectorName', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == ownerUid
+        && isValidUuid(data.itemId)
+        && data.person is string && data.person.size() >= 1 && data.person.size() <= 80
+        && data.connectorName is string && data.connectorName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /households/{ownerUid} {
+      allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid);
+      allow list: if false;
+      allow create: if isOwnerPath(ownerUid)
+        && isValidId(ownerUid)
+        && isValidHousehold(incoming(), ownerUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwnerPath(ownerUid)
+        && isValidId(ownerUid)
+        && isValidHousehold(incoming(), ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(memberId) && hasHouseholdParent(ownerUid);
+        allow list: if isOwnerPath(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(memberId)
+          && isValidMember(incoming(), ownerUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasHouseholdParent(ownerUid);
+        allow update: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(memberId)
+          && isValidMember(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          && hasHouseholdParent(ownerUid);
+        allow delete: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(memberId) && hasHouseholdParent(ownerUid);
+      }
+
+      match /entries/{entryDocId} {
+        allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(entryDocId) && hasHouseholdParent(ownerUid);
+        allow list: if isOwnerPath(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(entryDocId)
+          && isValidEntry(incoming(), ownerUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasHouseholdParent(ownerUid);
+        allow update: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(entryDocId)
+          && isValidEntry(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().entryId == existing().entryId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'description', 'date', 'category', 'type', 'person', 'account', 'cents',
+            'source', 'payment', 'status', 'legacyMonth', 'schedule', 'matchedIds',
+            'reconciliation', 'overrides', 'updatedAt'
+          ])
+          && hasHouseholdParent(ownerUid);
+        allow delete: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(entryDocId) && hasHouseholdParent(ownerUid);
+      }
+
+      match /budgets/{budgetDocId} {
+        allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(budgetDocId) && hasHouseholdParent(ownerUid);
+        allow list: if isOwnerPath(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(budgetDocId)
+          && isValidBudget(incoming(), ownerUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasHouseholdParent(ownerUid);
+        allow update: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(budgetDocId)
+          && isValidBudget(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().month == existing().month
+          && incoming().category == existing().category
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['cents', 'updatedAt'])
+          && hasHouseholdParent(ownerUid);
+        allow delete: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(budgetDocId) && hasHouseholdParent(ownerUid);
+      }
+
+      match /removed/{removedDocId} {
+        allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(removedDocId) && hasHouseholdParent(ownerUid);
+        allow list: if isOwnerPath(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(removedDocId)
+          && isValidRemoved(incoming(), ownerUid)
+          && incoming().createdAt == request.time
+          && hasHouseholdParent(ownerUid);
+        allow update: if false;
+        allow delete: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(removedDocId) && hasHouseholdParent(ownerUid);
+      }
+
+      match /bankConnections/{connectionDocId} {
+        allow get: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(connectionDocId) && hasHouseholdParent(ownerUid);
+        allow list: if isOwnerPath(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(connectionDocId)
+          && isValidBankConnection(incoming(), ownerUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasHouseholdParent(ownerUid);
+        allow update: if isOwnerPath(ownerUid)
+          && isValidId(ownerUid)
+          && isValidId(connectionDocId)
+          && isValidBankConnection(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().itemId == existing().itemId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['person', 'connectorName', 'updatedAt'])
+          && hasHouseholdParent(ownerUid);
+        allow delete: if isOwnerPath(ownerUid) && isValidId(ownerUid) && isValidId(connectionDocId) && hasHouseholdParent(ownerUid);
+      }
     }
   }
 }
