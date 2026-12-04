@@ -63,12 +63,16 @@ try{saved=JSON.parse(localStorage.getItem(localKey)||'{}')??{}}catch{}
 let data=validState(saved.data)?saved.data:empty()
 let demo=typeof saved.demo==='boolean'?saved.demo:!hasData(data)
 let sync=!!saved.sync, dirty=!!saved.dirty, revision=saved.revision??null
-let features={sync:false,firebase:!pagesMode,ownerEmail:'mateus.cesararaujo@gmail.com',ownerEmailConfigured:false,bankAvailable:false,bank:false,bankConnect:false,bankCount:0}, statusReady=false, syncPending=false, syncPulling=false, conflict=false, storageWarned=false
+let features={sync:false,firebase:!pagesMode,ownerEmail:'mateus.cesararaujo@gmail.com',ownerEmailConfigured:false,bankAvailable:false,bank:false,bankConnect:false,bankCount:0,bankItemIds:[]}, statusReady=false, syncPending=false, syncPulling=false, conflict=false, storageWarned=false
 let cloudUser=null, remoteIndex=createEmptyRemoteIndex(), unsubscribeCloud=null, unsubscribeBankConnections=null, bankConnections=[], pendingCloudState=null, connectPromise=null, authError=''
 let page='dashboard', period=monthNow(), person='all', accountFilter='', statusFilter='', query='', pageNumber=1, budgetMonth=monthNow()
 let installPrompt, imported, noticeTimer, syncTimer, protectedSnapshot
 let bankWidgetOpening=false
 const authorizedOwnerEmail=()=>String(features.ownerEmail||'mateus.cesararaujo@gmail.com').trim().toLowerCase()
+const bankConnectionCount=()=>{
+  const ids=new Set([...(features.bankItemIds??[]),...bankConnections.map(c=>c.id)])
+  return Math.max(ids.size,features.bankCount??0)
+}
 
 function sample(){
   const e=(id,offset,day,description,cents,category,type='despesa',person='Casa',account='',payment='')=>({
@@ -316,7 +320,7 @@ async function init(){
         conflict=false
         pendingCloudState=null
         bankConnections=[]
-        features={...features,bank:false,bankCount:0,bankConnect:false}
+        features={...features,bank:false,bankCount:0,bankItemIds:[],bankConnect:false}
         if(unsubscribeCloud){unsubscribeCloud();unsubscribeCloud=null}
         if(unsubscribeBankConnections){unsubscribeBankConnections();unsubscribeBankConnections=null}
         updateSyncLabel()
@@ -449,8 +453,8 @@ function bankNoticeText(notice) {
 }
 function importsPage(){
   const end=today()
-  const count=(features.bankCount??0)+bankConnections.length
-  const hasBank=features.bank||bankConnections.length>0
+  const count=bankConnectionCount()
+  const hasBank=features.bank||count>0
   const connections=count===1?'1 conexão cadastrada':count+' conexões cadastradas'
   const linkedList=bankConnections.length
     ? '<div class="member-list">'+bankConnections.map(c=>'<div class="member-item"><span>'+escape((c.connectorName?c.connectorName+' · ':'')+c.person)+'</span><button type="button" class="btn small danger" data-action="remove-bank-connection" data-id="'+escape(c.id)+'">Remover</button></div>').join('')+'</div>'
@@ -821,7 +825,7 @@ function processBudget(form){
 }
 function connectBankForm(){
   const peopleList=distinct([household,...data.people,...data.entries.map(e=>e.person)])
-  const totalCount=(features.bankCount??0)+bankConnections.length
+  const totalCount=bankConnectionCount()
   modal('Vincular conta','<form id="bank-connect-form" class="dialog-body">'+
     hint('Selecione MeuPluggy na próxima janela e escolha o banco que deseja vincular. Cada autorização vale para um banco.')+
     '<label class="field">Identificar lançamentos de<input name="person" required maxlength="80" list="bank-people-list" value="'+escape(household)+'"></label>'+
@@ -947,7 +951,7 @@ async function onClick(event){
         cloudUser=null
         sync=false;conflict=false;dirty=false;pendingCloudState=null
         bankConnections=[]
-        features={...features,bank:false,bankCount:0,bankConnect:false}
+        features={...features,bank:false,bankCount:0,bankItemIds:[],bankConnect:false}
         if(unsubscribeCloud){unsubscribeCloud();unsubscribeCloud=null}
         if(unsubscribeBankConnections){unsubscribeBankConnections();unsubscribeBankConnections=null}
         clearTimeout(syncTimer)

@@ -53,6 +53,7 @@ async function api(request, url, env) {
         bankAvailable:pluggyReady,
         bank:false,
         bankCount:0,
+        bankItemIds:[],
         bankConnect:false
       })
     }
@@ -67,6 +68,7 @@ async function api(request, url, env) {
       bankAvailable:pluggyReady,
       bank:items.length>0,
       bankCount:items.length,
+      bankItemIds:items.map(item=>item.id),
       bankConnect:pluggyReady,
       ...(bankNotice?{bankNotice}:{})
     })
