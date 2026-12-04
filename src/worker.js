@@ -2,7 +2,7 @@ import { getAsset } from './assets.js'
 import { empty, validState } from './model.js'
 import { readRequestBytes } from './request-body.js'
 import { latestBankNotice, receivePluggyWebhook } from './pluggy-webhook.js'
-import { BankError, bankAvailable, bankItems, bankImport, createConnectToken, saveConnection } from './pluggy.js'
+import { BankError, bankAvailable, bankItems, bankImport, createConnectToken, hasInvalidConfiguredItems, saveConnection } from './pluggy.js'
 import { verifyFirebaseOwnerToken } from './firebase-auth-server.js'
 const maxDataBytes=4_000_000
 const defaultOwnerEmail='mateus.cesararaujo@gmail.com'
@@ -54,6 +54,7 @@ async function api(request, url, env) {
         bank:false,
         bankCount:0,
         bankItemIds:[],
+        bankItemsInvalid:false,
         bankConnect:false
       })
     }
@@ -69,6 +70,7 @@ async function api(request, url, env) {
       bank:items.length>0,
       bankCount:items.length,
       bankItemIds:items.map(item=>item.id),
+      bankItemsInvalid:hasInvalidConfiguredItems(env),
       bankConnect:pluggyReady,
       ...(bankNotice?{bankNotice}:{})
     })

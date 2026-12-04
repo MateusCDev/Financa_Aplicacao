@@ -1,6 +1,6 @@
 const scope=new URL(self.registration.scope)
 const appCachePrefix='casa-em-dia:'+scope.pathname+':'
-const version=appCachePrefix+'411bbeeac24a'
+const version=appCachePrefix+'3b7bd8d0fde2'
 const homepage=scope.href
 const files=['styles.css','app.js','app.webmanifest','icon-192.png','icon-512.png']
 const resources=new Set([homepage,...files.map(file=>new URL(file,scope).href)])

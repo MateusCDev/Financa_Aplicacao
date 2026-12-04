@@ -20,6 +20,16 @@ import {
   saveBankConnection,
   deleteBankConnection
 } from './firebase.js'
+import {
+  loadAccountRules,
+  saveAccountRules,
+  buildAccountInventory,
+  applyAccountRulesToIncoming,
+  reassignEntryPerson,
+  summarizeByPerson,
+  summarizeByMonth
+} from './account-rules.js'
+import { guidePageMarkup } from './guide.js'
 
 const $=selector=>document.querySelector(selector)
 const content=$('#content'), header=$('#page-header'), dialog=$('#dialog')
@@ -35,6 +45,7 @@ const blank=text=>'<div class="blank">'+escape(text)+'</div>'
 const sitePath=new URL('.',location.href).pathname
 const pagesMode=document.documentElement.dataset.host==='pages'
 const localKey='casa-em-dia-v1'+(pagesMode?':'+sitePath:'')
+const accountRulesKey=localKey+':account-rules'
 const monthNow=()=>today().slice(0,7)
 const signedAmount=e=>(e.type==='despesa'?'− ':e.type==='transferencia'?'':'+ ')+format(e.cents)
 const typeLabel={receita:'Receita',despesa:'Despesa',transferencia:'Transferência',estorno:'Estorno'}
@@ -65,7 +76,8 @@ let demo=typeof saved.demo==='boolean'?saved.demo:!hasData(data)
 let sync=!!saved.sync, dirty=!!saved.dirty, revision=saved.revision??null
 let features={sync:false,firebase:!pagesMode,ownerEmail:'mateus.cesararaujo@gmail.com',ownerEmailConfigured:false,bankAvailable:false,bank:false,bankConnect:false,bankCount:0,bankItemIds:[]}, statusReady=false, syncPending=false, syncPulling=false, conflict=false, storageWarned=false
 let cloudUser=null, remoteIndex=createEmptyRemoteIndex(), unsubscribeCloud=null, unsubscribeBankConnections=null, bankConnections=[], pendingCloudState=null, connectPromise=null, authError=''
-let page='dashboard', period=monthNow(), person='all', accountFilter='', statusFilter='', query='', pageNumber=1, budgetMonth=monthNow()
+let page='dashboard', period=monthNow(), person='all', accountFilter='', statusFilter='', query='', pageNumber=1, budgetMonth=monthNow(), groupByMonth=true
+let accountRules=loadAccountRules(accountRulesKey)
 let installPrompt, imported, noticeTimer, syncTimer, protectedSnapshot
 let bankWidgetOpening=false
 const authorizedOwnerEmail=()=>String(features.ownerEmail||'mateus.cesararaujo@gmail.com').trim().toLowerCase()
@@ -404,29 +416,94 @@ function entriesTable(entries,edit=false){
     (edit?'<td><div class="row-actions">'+smallIcon('edit-entry','Editar lançamento','edit',e.id)+'</div></td>':'')+'</tr>').join('')+'</tbody></table></div>'
 }
 const byLatest=(a,b)=>periodOf(b).localeCompare(periodOf(a))||b.date.localeCompare(a.date)
+function monthStrip(allEntries){
+  const periods=distinct([monthNow(),...allEntries.map(periodOf),...visibleData().budgets.map(b=>b.month)]).filter(p=>p!=='sem-data').reverse()
+  const quick=periods.slice(0,6)
+  if(period!=='all'&&!quick.includes(period)) quick.unshift(period)
+  return '<div class="month-strip" aria-label="Atalho de meses">'+
+    '<button type="button" class="btn small" data-action="shift-month" data-id="-1" title="Mês anterior">‹</button>'+
+    '<button type="button" class="btn small'+(period==='all'?' primary':'')+'" data-action="pick-period" data-id="all">Todos os meses</button>'+
+    quick.map(p=>'<button type="button" class="btn small'+(period===p?' primary':'')+'" data-action="pick-period" data-id="'+escape(p)+'">'+escape(monthLabel(p))+'</button>').join('')+
+    '<button type="button" class="btn small" data-action="shift-month" data-id="1" title="Próximo mês">›</button></div>'
+}
+function familySummaryPanel(entries){
+  const list=summarizeByPerson(entries)
+  if(!list.length) return ''
+  return '<article class="panel">'+sectionTitle('Gastos por familiar','Divisão no período selecionado ('+monthLabel(period)+')',action('map-accounts','Ajustar contas','users','small'))+
+    '<div class="family-grid">'+list.map(row=>'<div class="family-card"><div class="family-card-head"><strong>'+escape(row.person)+'</strong>'+
+      '<button type="button" class="btn small" data-action="filter-person" data-id="'+escape(row.person)+'">Ver ('+row.count+')</button></div>'+
+      '<div class="family-metrics"><div><span>Despesas</span><strong class="negative">'+format(row.spending)+'</strong></div>'+
+      (row.income?'<div><span>Receitas</span><strong class="positive">'+format(row.income)+'</strong></div>':'')+
+      '</div>'+
+      (row.accounts.length?'<div class="family-accounts">'+row.accounts.slice(0,4).map(([acc,val])=>'<span>'+escape(acc)+': <strong>'+format(val)+'</strong></span>').join('')+'</div>':'')+
+      '</div>').join('')+'</div></article>'
+}
+function monthlyMatrixPanel(allEntries){
+  const {people,rows}=summarizeByMonth(allEntries)
+  if(!rows.length) return ''
+  const shownPeople=people.slice(0,6)
+  return '<article class="panel">'+sectionTitle('Resumo separado por mês','Total de despesas por mês e por familiar — clique em um mês para detalhar.',action('map-accounts','Contas por familiar','users','small'))+
+    '<div class="table-wrap"><table><thead><tr><th>Mês</th><th class="amount">Despesas</th><th class="amount desktop-cell">Receitas</th><th class="amount desktop-cell">Saldo</th>'+
+    shownPeople.map(p=>'<th class="amount">'+escape(p)+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.map(r=>'<tr class="'+(r.period===period?'active-row':'')+'"><td><button type="button" class="link-btn" data-action="pick-period" data-id="'+escape(r.period)+'">'+escape(monthLabel(r.period))+'</button><small>'+r.count+' lançamento'+(r.count===1?'':'s')+'</small></td>'+
+      '<td class="amount negative">'+format(r.spending)+'</td>'+
+      '<td class="amount positive desktop-cell">'+format(r.income)+'</td>'+
+      '<td class="amount desktop-cell '+(r.balance<0?'negative':'positive')+'">'+format(r.balance)+'</td>'+
+      shownPeople.map(p=>{const v=r.byPerson.get(p)||0;return '<td class="amount">'+(v?format(v):'—')+'</td>'}).join('')+
+      '</tr>').join('')+'</tbody></table></div></article>'
+}
+function groupedEntriesView(entries,edit=false){
+  if(!entries.length) return blank('Nenhum lançamento encontrado para estes filtros.')
+  const groups=new Map()
+  for(const e of entries){
+    const p=periodOf(e)
+    if(!groups.has(p)) groups.set(p,[])
+    groups.get(p).push(e)
+  }
+  return '<div class="month-groups">'+[...groups.entries()].map(([p,list])=>{
+    const t=totals(list)
+    const byPerson=summarizeByPerson(list).filter(x=>x.spending>0)
+    return '<section class="month-group"><div class="month-group-head"><div><h3>'+escape(monthLabel(p))+'</h3><span class="aux">'+list.length+' lançamento'+(list.length===1?'':'s')+'</span></div>'+
+      '<div class="month-group-totals"><span class="positive">Receitas '+format(t.income)+'</span><span class="negative">Despesas '+format(t.spending)+'</span><strong>Saldo '+format(t.balance)+'</strong></div></div>'+
+      (byPerson.length?'<div class="month-people-tags">'+byPerson.map(x=>'<span class="tag">'+escape(x.person)+': '+format(x.spending)+'</span>').join('')+'</div>':'')+
+      entriesTable(list,edit)+'</section>'
+  }).join('')+'</div>'
+}
 function overview(){
+  const allUnfiltered=visibleData().entries.filter(e=>!accountFilter||e.account===accountFilter)
+  const strip=monthStrip(allUnfiltered)
   const filtersMarkup=filters()
   const entries=scoped(), view=totals(entries)
-  const all=visibleData().entries.filter(e=>(person==='all'||e.person===person)&&(!accountFilter||e.account===accountFilter))
+  const all=allUnfiltered.filter(e=>person==='all'||e.person===person)
   const plan=[
     ['Receitas previstas',view.plannedIncome],['Despesas previstas',view.plannedSpending],
     ['Reservas realizadas',view.reserved],['Reservas previstas',view.plannedReserved]
   ].filter(([,value])=>value)
   const planning=plan.length?'<article class="panel"><h2>Planejamento</h2><dl class="plan-totals">'+plan.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+format(value)+'</dd></div>').join('')+'</dl></article>':''
-  return filtersMarkup+'<div class="cards">'+card('Receitas',view.income,'income','','Entradas do período')+
+  return strip+filtersMarkup+'<div class="cards">'+card('Receitas',view.income,'income','','Entradas do período')+
     card('Despesas',view.spending,'spend','expense','Gastos líquidos de estornos')+
     card('Saldo',view.balance,'wallet','balance','Receitas menos despesas realizadas')+'</div>'+planning+
+    familySummaryPanel(entries)+
+    monthlyMatrixPanel(allUnfiltered)+
     '<div class="dashboard-grid"><article class="panel">'+sectionTitle('Evolução mensal','Receitas e despesas em R$', '<div class="legend"><span><i></i>Receitas</span><span><i class="vs"></i>Despesas</span></div>')+chart(all)+
     '</article><article class="panel">'+sectionTitle('Despesas por categoria','Maiores gastos do período')+categoryBreakdown(view)+'</article></div><article class="panel">'+
     sectionTitle('Lançamentos recentes','',action('see-entries','Ver lançamentos','','small'))+entriesTable([...entries].sort(byLatest).slice(0,5))+'</article>'
 }
 function entriesPage(){
+  const strip=monthStrip(visibleData().entries)
   const search='<div class="filters"><input id="search" type="search" placeholder="Buscar lançamentos" aria-label="Buscar lançamentos" value="'+escape(query)+'"></div>'
   const filtersMarkup=filters(search,true)
   const entries=scoped(true).sort(byLatest)
-  const count=Math.max(1,Math.ceil(entries.length/30))
+  const perPage=groupByMonth?60:30
+  const count=Math.max(1,Math.ceil(entries.length/perPage))
   pageNumber=Math.min(pageNumber,count)
-  return filtersMarkup+'<article class="panel">'+sectionTitle('Lançamentos',entries.length+' encontrado'+(entries.length===1?'':'s'))+entriesTable(entries.slice((pageNumber-1)*30,pageNumber*30),true)+
+  const slice=entries.slice((pageNumber-1)*perPage,pageNumber*perPage)
+  const tools='<div class="actions">'+
+    action('toggle-month-group',groupByMonth?'Separado por mês: Sim':'Separado por mês: Não','calendar',groupByMonth?'light small':'small')+
+    (!demo&&entries.length?action('bulk-assign-person','Atribuir familiar ('+entries.length+')','users','small'):'')+
+    '</div>'
+  return strip+filtersMarkup+'<article class="panel">'+sectionTitle('Lançamentos',entries.length+' encontrado'+(entries.length===1?'':'s'),tools)+
+    (groupByMonth?groupedEntriesView(slice,true):entriesTable(slice,true))+
     (count>1?'<div class="list-tools">'+action('prev-page','Anterior','','small')+'<span class="aux">Página '+pageNumber+' de '+count+'</span>'+action('next-page','Próxima','','small')+'</div>':'')+'</article>'
 }
 function budgetsPage(){
@@ -460,7 +537,7 @@ function importsPage(){
     ? '<div class="member-list">'+bankConnections.map(c=>'<div class="member-item"><span>'+escape((c.connectorName?c.connectorName+' · ':'')+c.person)+'</span><button type="button" class="btn small danger" data-action="remove-bank-connection" data-id="'+escape(c.id)+'">Remover</button></div>').join('')+'</div>'
     : ''
   const excelPanel='<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('upload')+'</span><h2>Planilha Excel</h2></div>'+
-    '<p>Traga os gastos da sua planilha ou baixe uma cópia com o painel profissional.</p><div class="actions">'+action('excel','Selecionar arquivo','upload','primary')+'</div>'+
+    '<p>Traga os gastos da sua planilha ou baixe uma cópia com o painel profissional.</p><div class="actions">'+action('excel','Selecionar arquivo','upload','primary')+action('map-accounts','Contas por familiar','users')+'</div>'+
     hint('Formatos .xlsx e .csv. A leitura da planilha é feita neste dispositivo.')+
     '<details><summary>Colunas compatíveis</summary><p class="hint">A planilha Controle_De_Gastos é reconhecida automaticamente. Para outras planilhas, use Data, Descrição e Valor. Tipo, Pessoa, Categoria e Conta são opcionais. Sem Tipo, deixe os valores das despesas negativos.</p></details></article>'
   const cardPanel='<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('wallet')+'</span><h2>Extrato de cartão</h2></div>'+
@@ -470,10 +547,11 @@ function importsPage(){
   const pluggyBody=features.bankAvailable&&!cloudUser
     ? hint('As credenciais da Pluggy estão prontas. Entre com sua conta Google autorizada em Dispositivos e backup para vincular contas e importar lançamentos.')+
       '<div class="actions">'+action('settings','Entrar com Google','cloud','primary')+'</div>'
-    : (features.bankConnect?'<div class="actions">'+action('connect-bank',count?'Vincular outro banco':'Vincular conta','bank',hasBank?'':'primary')+'</div>':'')+
+    : (features.bankItemsInvalid?'<p class="form-error" role="alert">O segredo PLUGGY_ITEMS está preenchido em formato inválido. Use [{"id":"UUID","person":"Mateus"}] ou cole o Item ID pelo botão Vincular conta.</p>':'')+
+      (features.bankConnect?'<div class="actions">'+action('connect-bank',count?'Vincular outro banco':'Vincular conta','bank',hasBank?'':'primary')+action('map-accounts','Ajustar contas por familiar','users')+'</div>':'')+
       linkedList+
       (hasBank?'<form id="bank-form"><div class="form-grid"><label class="field">De<input type="date" name="from" required value="'+end.slice(0,7)+'-01"></label><label class="field">Até<input type="date" name="to" required value="'+end+'"></label></div><div class="actions"><button type="submit" class="btn primary">'+icon('download')+'Buscar lançamentos</button></div></form>':
-        hint(features.bankConnect?'Vincule uma conta para consultar seus lançamentos.':'Adicione PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET em Settings → Secrets para ativar o Open Finance.'))
+        hint(features.bankConnect?'Vincule uma conta pelo Pluggy Connect ou cole o Item ID da sua aplicação na Pluggy.':'Adicione PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET em Settings → Secrets para ativar o Open Finance.'))
   return '<div class="feature-grid">'+excelPanel+cardPanel+
     '<article class="panel feature"><div class="panel-head"><span class="card-ico">'+icon('bank')+'</span><h2>Open Finance</h2>'+(count?'<span class="tag">'+connections+'</span>':'')+'</div>'+
     '<p>Vincule contas para importar seus lançamentos de bancos e cartões.</p>'+
@@ -482,13 +560,14 @@ function importsPage(){
     '<details><summary>Como vincular contas</summary><p class="hint">Endereço atual deste navegador: '+escape(location.origin)+'. Cadastre esse endereço exato em Domínios permitidos do Connect na Pluggy (se abrir pela prévia embutida do AI Studio, abra o link publicado em uma aba própria).</p><p class="hint"><a href="https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use" target="_blank" rel="noreferrer">Guia oficial do Meu Pluggy</a></p></details></article></div>'
 }
 function render(){
-  const names={dashboard:['Visão geral','Acompanhe o orçamento e os gastos da sua família.'],entries:['Lançamentos','Consulte e atualize as movimentações.'],budgets:['Orçamentos','Defina limites mensais de gasto.'],imports:['Importações','Adicione o histórico do Excel ou consulte extratos de cartão.']}
-  const buttons=page==='dashboard'?action('manage-people','Familiares')+action('go-imports','Importar','upload')+action('new-entry','Novo lançamento','plus','primary'):
-    page==='entries'?action('manage-people','Familiares')+action('new-entry','Novo lançamento','plus','primary'):
-      page==='budgets'?action('new-budget','Novo orçamento','plus','primary'):''
+  const names={dashboard:['Visão geral','Acompanhe o orçamento e os gastos da sua família.'],entries:['Lançamentos','Consulte e atualize as movimentações separadas por mês.'],budgets:['Orçamentos','Defina limites mensais de gasto.'],imports:['Importações','Adicione o histórico do Excel, extratos de cartão ou Open Finance.'],guide:['Como funciona','Guia completo para usar todas as funções do Casa em Dia.']}
+  const buttons=page==='dashboard'?action('map-accounts','Contas por familiar','users')+action('manage-people','Familiares')+action('go-imports','Importar','upload')+action('new-entry','Novo lançamento','plus','primary'):
+    page==='entries'?action('map-accounts','Contas por familiar','users')+action('manage-people','Familiares')+action('new-entry','Novo lançamento','plus','primary'):
+      page==='budgets'?action('new-budget','Novo orçamento','plus','primary'):
+        page==='guide'?action('manage-people','Familiares')+action('new-entry','Novo lançamento','plus','primary'):''
   header.innerHTML='<div><h1>'+names[page][0]+'</h1><p>'+names[page][1]+'</p></div><div class="actions">'+buttons+'</div>'
-  const body={dashboard:overview,entries:entriesPage,budgets:budgetsPage,imports:importsPage}
-  content.innerHTML=(demo&&page!=='imports'?'<div class="demo-strip"><span><strong>Dados de exemplo</strong> · Explore o painel com valores fictícios.</span>'+action('clear-demo','Usar meus dados','','small')+'</div>':'')+body[page]()
+  const body={dashboard:overview,entries:entriesPage,budgets:budgetsPage,imports:importsPage,guide:()=>guidePageMarkup({icon,action,hint})}
+  content.innerHTML=(demo&&page!=='imports'&&page!=='guide'?'<div class="demo-strip"><span><strong>Dados de exemplo</strong> · Explore o painel com valores fictícios.</span>'+action('clear-demo','Usar meus dados','','small')+'</div>':'')+body[page]()
   for(const button of document.querySelectorAll('[data-page]')){
     const active=button.dataset.page===page
     button.classList.toggle('selected',active)
@@ -660,12 +739,106 @@ function managePeopleModal(){
     (demo?hint('Ao cadastrar o primeiro familiar, você passará a usar seus próprios dados.'):'')+
     '<form id="member-form" class="dialog-body"><div class="form-grid">'+
     '<label class="field full">Nome do familiar<input name="memberName" required maxlength="80" placeholder="Ex. Maria, João, Mãe"></label></div>'+
-    '<div class="actions"><button type="submit" class="btn primary">'+icon('plus')+'Adicionar familiar</button></div></form>'+
+    '<div class="actions"><button type="submit" class="btn primary">'+icon('plus')+'Adicionar familiar</button>'+action('map-accounts','Contas por familiar','users')+'</div></form>'+
     '<div class="divider"><h3>Familiares cadastrados</h3>'+
     (members.length?'<div class="member-list">'+members.map(name=>'<div class="member-item"><span>'+escape(name)+'</span>'+
       (demo?'<span class="tag">Exemplo</span>':'<button type="button" class="btn small danger" data-action="remove-person" data-id="'+escape(name)+'">Remover</button>')+
       '</div>').join('')+'</div>':blank('Nenhum familiar cadastrado ainda. O padrão "Casa" continua sempre disponível.'))+
     '</div></div>')
+}
+function mapAccountsModal(){
+  if(demo){toast('Importe seus lançamentos ou clique em "Usar meus dados" antes de ajustar contas por familiar.');return}
+  const inventory=buildAccountInventory(data.entries,accountRules)
+  const peopleList=distinct([household,...data.people,...data.entries.map(e=>e.person)])
+  if(!inventory.length){
+    modal('Contas por familiar','<div class="dialog-body">'+
+      hint('Nenhuma conta ou cartão encontrado ainda. Importe sua planilha Excel ou busque lançamentos do Open Finance primeiro.')+
+      '<div class="actions">'+action('go-imports','Ir para Importações','bank','primary')+'</div></div>')
+    return
+  }
+  const hasExcelSuggestions=inventory.some(item=>item.excelMatch)
+  modal('Contas por familiar','<form id="account-map-form" class="dialog-body">'+
+    hint('Escolha o familiar responsável por cada conta ou cartão. As alterações são salvas no Firestore e preservadas nas próximas importações do Open Finance.')+
+    (hasExcelSuggestions?'<div class="account-box"><strong>Sugestões detectadas da sua planilha</strong><span>Encontramos correspondências entre os cartões da planilha e suas contas atuais.</span><div class="actions">'+action('apply-excel-suggestions','Aplicar sugestões da planilha','','small primary')+'</div></div>':'')+
+    '<div class="account-map-list">'+inventory.map((item,idx)=>{
+      const chosen=item.savedPerson||item.currentPerson||''
+      const currentDesc=item.peopleRanked.length>1?'Atualmente dividido ('+item.peopleRanked.map(([p,c])=>p+': '+c).join(', ')+')':'Atual: '+(item.currentPerson||household)
+      const excelTag=item.excelMatch?'<span class="tag">Planilha: '+escape(item.excelMatch.shared?item.excelMatch.excelPeople.join(', '):item.excelMatch.person)+'</span>':''
+      return '<div class="account-map-row"><div><strong>'+escape(item.account)+'</strong><small>'+item.count+' lançamento(s) · '+escape(currentDesc)+'</small>'+excelTag+'</div>'+
+        '<select name="acc_'+idx+'" data-account="'+escape(item.account)+'"'+(item.excelMatch?' data-excel-suggestion="'+escape(item.excelMatch.person)+'"':'')+'>'+
+        option('','Manter como está',chosen)+peopleList.map(p=>option(p,p,chosen)).join('')+'</select></div>'
+    }).join('')+'</div>'+
+    '<label class="field">Aplicar em<select name="scope">'+
+    option('all','Todos os meses (e lembrar nas próximas importações)','all')+
+    (period!=='all'?option('period','Somente em '+monthLabel(period)):'')+
+    '</select></label>'+
+    '<div class="actions">'+action('manage-people','Cadastrar familiar','plus')+'<button type="submit" class="btn primary">Salvar e atualizar lançamentos</button></div></form>')
+}
+function processAccountMap(form){
+  const scope=form.elements.scope?.value||'all'
+  const selects=[...form.querySelectorAll('select[data-account]')]
+  const mapping=new Map()
+  const nextRules={...accountRules}
+  for(const sel of selects){
+    const acc=sel.dataset.account
+    const chosen=sel.value.trim()
+    if(chosen){
+      mapping.set(acc,chosen)
+      if(scope==='all') nextRules[acc]=chosen
+    }else if(scope==='all'){
+      delete nextRules[acc]
+    }
+  }
+  if(scope==='all'){
+    accountRules=nextRules
+    saveAccountRules(accountRulesKey,accountRules)
+  }
+  let changed=0
+  const addedPeople=[]
+  const entries=data.entries.map(e=>{
+    const target=e.account&&mapping.get(e.account)
+    if(!target) return e
+    if(scope==='period'&&period!=='all'&&periodOf(e)!==period) return e
+    if(e.person===target&&(!e.source||e.source!=='banco'||e.overrides?.person===target)) return e
+    changed++
+    if(target!==household) addedPeople.push(target)
+    return reassignEntryPerson(e,target)
+  })
+  const people=distinct([...data.people,...addedPeople]).filter(p=>p&&p!==household)
+  if(changed){
+    if(!commit({...data,entries,people})) return
+  }
+  dialog.close()
+  render()
+  toast(changed?changed+' lançamento(s) atualizado(s)'+(scope==='all'?' e regras salvas para próximas importações.':'.'):'Regras salvas. Nenhum lançamento precisou mudar.')
+}
+function bulkAssignPersonModal(){
+  if(demo){toast('Use seus dados para alterar o familiar dos lançamentos.');return}
+  const filtered=scoped(true)
+  if(!filtered.length){toast('Nenhum lançamento encontrado para atualizar.');return}
+  const peopleList=distinct([household,...data.people,...data.entries.map(e=>e.person)])
+  modal('Atribuir familiar em lote','<form id="bulk-assign-form" class="dialog-body">'+
+    hint('Todos os '+filtered.length+' lançamento(s) exibidos pelos filtros atuais ('+monthLabel(period)+(accountFilter?' · '+accountFilter:'')+(query?' · busca "'+query+'"':'')+') serão atribuídos ao familiar escolhido.')+
+    '<label class="field">Novo familiar responsável<input name="person" required maxlength="80" list="bulk-people-list" value="'+escape(person!=='all'?person:household)+'"></label>'+
+    '<datalist id="bulk-people-list">'+peopleList.map(v=>option(v)).join('')+'</datalist>'+
+    '<div class="actions"><button type="submit" class="btn primary">Aplicar em '+filtered.length+' lançamento(s)</button></div></form>')
+}
+function processBulkAssign(form){
+  const target=String(new FormData(form).get('person')??'').trim()
+  if(!target||target.length>80){toast('Informe um nome válido para o familiar.',true);return}
+  const ids=new Set(scoped(true).map(e=>e.id))
+  let changed=0
+  const entries=data.entries.map(e=>{
+    if(!ids.has(e.id)) return e
+    if(e.person===target&&(e.source!=='banco'||e.overrides?.person===target)) return e
+    changed++
+    return reassignEntryPerson(e,target)
+  })
+  const people=target!==household&&!data.people.includes(target)?distinct([...data.people,target]):data.people
+  if(changed&&!commit({...data,entries,people})) return
+  dialog.close()
+  render()
+  toast(changed?changed+' lançamento(s) atribuído(s) a '+target+'.':'Os lançamentos filtrados já pertencem a '+target+'.')
 }
 function settings(){
   const backupSection='<div class="actions">'+action('backup','Baixar backup protegido','download','primary')+action('restore','Restaurar backup','upload')+'</div>'
@@ -826,13 +999,46 @@ function processBudget(form){
 function connectBankForm(){
   const peopleList=distinct([household,...data.people,...data.entries.map(e=>e.person)])
   const totalCount=bankConnectionCount()
-  modal('Vincular conta','<form id="bank-connect-form" class="dialog-body">'+
+  modal('Vincular conta','<div class="dialog-body"><form id="bank-connect-form" class="dialog-body">'+
     hint('Selecione MeuPluggy na próxima janela e escolha o banco que deseja vincular. Cada autorização vale para um banco.')+
     '<label class="field">Identificar lançamentos de<input name="person" required maxlength="80" list="bank-people-list" value="'+escape(household)+'"></label>'+
     '<datalist id="bank-people-list">'+peopleList.map(v=>option(v)).join('')+'</datalist>'+
     '<div class="actions">'+(totalCount
       ?'<button type="submit" value="general" class="btn">Outros conectores</button><button type="submit" value="meu-pluggy" class="btn primary">Abrir MeuPluggy</button>'
-      :'<button type="submit" value="general" class="btn primary">Abrir Pluggy Connect</button>')+'</div></form>')
+      :'<button type="submit" value="general" class="btn primary">Abrir Pluggy Connect</button>')+'</div></form>'+
+    '<form id="bank-item-form" class="dialog-body divider"><h3>Já tem um Item ID na Pluggy?</h3>'+
+    hint('Cole o Item ID (UUID) exibido em Itens Conectados na página Demo do painel da Pluggy. Ele ficará salvo na sua nuvem.')+
+    '<div class="form-grid"><label class="field full">Item ID (UUID)<input name="itemId" required placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off"></label>'+
+    '<label class="field full">Identificar lançamentos de<input name="person" required maxlength="80" list="bank-people-list" value="'+escape(household)+'"></label></div>'+
+    '<div class="actions"><button type="submit" class="btn">Vincular por Item ID</button></div></form></div>')
+}
+
+async function linkBankItem(form){
+  if(!cloudUser){toast('Entre com sua conta Google autorizada em Dispositivos e backup antes de vincular uma conta.',true);return}
+  const f=new FormData(form)
+  const itemId=String(f.get('itemId')??'').trim()
+  const person=String(f.get('person')??'').trim()
+  if(!itemId||!person){toast('Informe o Item ID e a pessoa responsável.',true);return}
+  const button=form.querySelector('button[type="submit"]')
+  const label=button.textContent
+  button.disabled=true
+  button.textContent='Validando na Pluggy…'
+  try{
+    const existingItemIds=bankConnections.map(c=>c.id)
+    const connection=await api('/api/bank/connections',putJson('POST',{itemId,person,mode:'manual',existingItemIds}))
+    if(cloudUser && connection.connection){
+      await saveBankConnection(cloudUser.uid,connection.connection)
+      bankConnections=[...bankConnections.filter(c=>c.id!==connection.connection.id),connection.connection]
+    }
+    features={...features,bank:true}
+    if(dialog.open) dialog.close()
+    render()
+    toast('Conexão vinculada e salva na nuvem. Escolha o período para buscar os lançamentos.')
+  }catch(error){
+    toast(error.message||'Não foi possível validar esse Item ID na Pluggy.',true)
+  }finally{
+    if(button.isConnected){button.disabled=false;button.textContent=label}
+  }
 }
 
 async function openBankWidget(form,submitter){
@@ -860,13 +1066,15 @@ async function openBankWidget(form,submitter){
       products:['ACCOUNTS','TRANSACTIONS','CREDIT_CARDS'],
       onClose:()=>{bankWidgetOpening=false},
       onError:error=>{
-        const code=error?.code??error?.codeDescription
+        const code=error?.code??error?.codeDescription??error?.data?.error?.code
+        const detail=error?.message||error?.data?.error?.message||''
         const messages={
           CONNECT_EMBED_ORIGIN_NOT_ALLOWED:'Autorize '+location.origin+' nos domínios permitidos do Pluggy Connect (e abra o link publicado fora da prévia embutida).',
           ITEM_USER_ALREADY_EXISTS:'Esse banco já aparece no cadastro da Pluggy. Volte ao MeuPluggy e selecione outro banco.'
         }
+        const suffix=[code,detail].filter(Boolean).join(' · ')
         const message=Object.hasOwn(messages,code)?messages[code]:
-          'A Pluggy não concluiu a autorização. Confira os bancos em Connected Items no painel da Pluggy.'
+          'A Pluggy não concluiu a autorização'+(suffix?' ('+suffix.slice(0,120)+')':'')+'. Você também pode colar o Item ID em Vincular conta.'
         toast(message,true)
       },
       onSuccess:async result=>{
@@ -1078,6 +1286,32 @@ async function onClick(event){
       modal('Usar versão sincronizada?','<div class="dialog-body">'+hint('A versão da nuvem substituirá a cópia deste aparelho.')+
         '<div class="actions">'+action('backup','Baixar backup protegido')+action('really-use-cloud','Carregar versão da nuvem','','primary')+'</div></div>')
       break
+    case 'map-accounts':mapAccountsModal();break
+    case 'apply-excel-suggestions':{
+      const form=$('#account-map-form')
+      if(!form) break
+      let applied=0
+      for(const sel of form.querySelectorAll('select[data-excel-suggestion]')){
+        const suggested=sel.dataset.excelSuggestion
+        if(suggested&&[...sel.options].some(o=>o.value===suggested)){
+          sel.value=suggested
+          applied++
+        }
+      }
+      toast(applied?applied+' conta(s) preenchida(s) conforme a planilha. Clique em Salvar para confirmar.':'Nenhuma sugestão disponível para aplicar.')
+      break
+    }
+    case 'bulk-assign-person':bulkAssignPersonModal();break
+    case 'toggle-month-group':groupByMonth=!groupByMonth;pageNumber=1;render();break
+    case 'pick-period':period=id||'all';pageNumber=1;render();break
+    case 'shift-month':{
+      const base=/^\d{4}-\d{2}$/.test(period)?period:monthNow()
+      period=shiftMonth(base,Number(id)||0)
+      pageNumber=1
+      render()
+      break
+    }
+    case 'filter-person':person=id||'all';pageNumber=1;goto('entries');break
     case 'really-use-cloud':
       button.disabled=true
       try{
@@ -1104,9 +1338,12 @@ document.addEventListener('submit',async event=>{
   const form=event.target
   if(form.id==='entry-form')processEntry(form)
   if(form.id==='member-form')processMember(form)
+  if(form.id==='account-map-form')processAccountMap(form)
+  if(form.id==='bulk-assign-form')processBulkAssign(form)
   if(form.id==='protect-backup-form'||form.id==='open-backup-form')await submitBackup(form)
   if(form.id==='budget-form')processBudget(form)
   if(form.id==='bank-connect-form')await openBankWidget(form,event.submitter)
+  if(form.id==='bank-item-form')await linkBankItem(form)
   if(form.id==='reconcile-form')applyReconciliation(form)
   if(form.id==='bank-form'){
     const b=form.querySelector('button')
@@ -1115,9 +1352,11 @@ document.addEventListener('submit',async event=>{
     try{
       const linkedItems=bankConnections.map(({id,person})=>({id,person}))
       const result=await api('/api/bank/import',putJson('POST',{from:f.get('from'),to:f.get('to'),items:linkedItems}))
-      const merged=mergeImportedEntries(data,result.entries)
+      const mappedIncoming=applyAccountRulesToIncoming(result.entries,accountRules)
+      const merged=mergeImportedEntries(data,mappedIncoming)
       const changed=merged.added||merged.updated||merged.paired
-      if(changed&&!commit({...data,entries:merged.entries})) return
+      const extraPeople=distinct([...data.people,...mappedIncoming.map(e=>e.person)]).filter(p=>p&&p!==household)
+      if(changed&&!commit({...data,entries:merged.entries,people:extraPeople})) return
       const status=[merged.added+' novo(s), '+merged.updated+' atualizado(s).',
         merged.paired?merged.paired+' compra(s) pareada(s).':'',
         result.pending.length?'Conexões pendentes: '+result.pending.join(', ')+'.':'',result.currencies?'Outras moedas foram ignoradas.':''].filter(Boolean).join(' ')

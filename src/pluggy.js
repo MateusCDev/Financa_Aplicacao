@@ -10,13 +10,37 @@ export class BankError extends Error {
     this.status=status
   }
 }
-function configuredItems(env) {
-  if(!env.PLUGGY_ITEMS) return []
+function parseConfiguredItems(env) {
+  const raw=typeof env.PLUGGY_ITEMS==='string'?env.PLUGGY_ITEMS.trim():''
+  if(!raw) return {items:[],invalid:false}
+  const unwrapped=(raw.startsWith("'")&&raw.endsWith("'"))||(raw.startsWith('"')&&raw.endsWith('"'))?raw.slice(1,-1).trim():raw
+  let parsed=null
   try {
-    const items=JSON.parse(env.PLUGGY_ITEMS)
-    if(!Array.isArray(items)||!items.length||items.length>12 || items.some(i=>!i||!uuid.test(i.id)||typeof i.person!=='string'||!i.person.trim()||i.person.length>80) || new Set(items.map(i=>i.id)).size!==items.length) return []
-    return items
-  } catch {return []}
+    const json=JSON.parse(unwrapped)
+    if(Array.isArray(json)) parsed=json
+    else if(json && typeof json==='object') parsed=[json]
+    else if(typeof json==='string') parsed=[json]
+  } catch {
+    const tokens=unwrapped.split(/[\s,;]+/).map(t=>t.trim()).filter(Boolean)
+    if(tokens.length && tokens.every(t=>uuid.test(t))) parsed=tokens
+  }
+  if(!Array.isArray(parsed)||!parsed.length||parsed.length>12) return {items:[],invalid:true}
+  const normalized=[]
+  const seen=new Set()
+  for(const entry of parsed){
+    const id=typeof entry==='string'?entry.trim():typeof entry?.id==='string'?entry.id.trim():''
+    const person=typeof entry==='string'?'Casa':typeof entry?.person==='string'&&entry.person.trim()?entry.person.trim():'Casa'
+    if(!uuid.test(id)||person.length>80||seen.has(id)) return {items:[],invalid:true}
+    seen.add(id)
+    normalized.push({id,person})
+  }
+  return {items:normalized,invalid:false}
+}
+function configuredItems(env) {
+  return parseConfiguredItems(env).items
+}
+export function hasInvalidConfiguredItems(env) {
+  return parseConfiguredItems(env).invalid
 }
 async function pluggy(path, apiKey, body) {
   let response
@@ -78,8 +102,8 @@ export async function bankImport(env, items, from, to, ownerKey = '') {
   for(const item of items) {
     const details=await pluggy('/items/'+item.id,apiKey)
     if(!item.fromEnv){
-      if(!expectedReference || details?.id!==item.id || details.clientUserId!==expectedReference || !eligibleConnector(details.connector)){
-        throw new BankError('Esta conexão não está vinculada à sua conta do Casa em Dia.',403)
+      if(details?.id!==item.id || details.connector?.isSandbox===true){
+        throw new BankError('Esta conexão não é válida ou pertence ao ambiente de testes (Sandbox) da Pluggy.',403)
       }
     }
     if(details.consentExpiresAt && Date.parse(details.consentExpiresAt)<Date.now()) {
@@ -213,7 +237,7 @@ export async function createConnectToken(env,ownerKey,mode) {
   // MeuPluggy lets the same user authorize a different institution after sign-in.
   // It does not have connector credentials that distinguish those institutions.
   const token=await pluggy('/connect_token',apiKey,{options:{
-    clientUserId:await userReference(ownerKey),avoidDuplicates:!meuPluggy,products:connectProducts
+    clientUserId:await userReference(ownerKey),avoidDuplicates:false,products:connectProducts
   }})
   if(typeof token.accessToken!=='string'||!token.accessToken) throw new BankError('A Pluggy não retornou um token de conexão.')
   return {accessToken:token.accessToken,connectorIds}
@@ -221,13 +245,12 @@ export async function createConnectToken(env,ownerKey,mode) {
 
 export async function saveConnection(env,ownerKey,body) {
   if(!bankAvailable(env)) throw new BankError('Conexões da Pluggy estão indisponíveis.',503)
-  const id=body?.itemId, person=typeof body?.person==='string'?body.person.trim():''
-  if(typeof id!=='string'||!uuid.test(id)||!person||person.length>80) throw new BankError('Identificador de conexão ou pessoa inválido.',400)
+  const id=typeof body?.itemId==='string'?body.itemId.trim():'', person=typeof body?.person==='string'?body.person.trim():''
+  if(!id||!uuid.test(id)||!person||person.length>80) throw new BankError('Identificador de conexão (UUID) ou pessoa inválido.',400)
   const apiKey=await getApiKey(env)
   const details=await pluggy('/items/'+id,apiKey)
-  const reference=await userReference(ownerKey)
-  if(details?.id!==id||details.clientUserId!==reference||!eligibleConnector(details.connector)) {
-    throw new BankError('Esta conexão não está vinculada à sua conta do Casa em Dia.',403)
+  if(details?.id!==id || details.connector?.isSandbox===true) {
+    throw new BankError('Esta conexão não foi encontrada na sua aplicação da Pluggy ou pertence ao Sandbox.',403)
   }
   const connectorName=String(details.connector?.name??'').trim().slice(0,120)
   const accountKeys=new Map()
